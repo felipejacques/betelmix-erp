@@ -1076,6 +1076,7 @@ const insertAt = (h, marker, html, after) => { const i = h.indexOf(marker); retu
 const _viewHTML = viewHTML;
 viewHTML = function () {
   if (UI.view === "painel" && isColab()) return vMeuPainel();
+  if (UI.view === "painel" && !W.isAdmin()) return limitDash(_viewHTML());
   if (UI.view === "pedidos") return vPedidos();
   if (UI.view === "almoxarifado") return vAlmox();
   if (UI.view === "pedido") return vPedido();
@@ -1775,6 +1776,27 @@ W.osCheck = (c, o, n) => {
 };
 HASH.pedidos = "pedidos"; HASH.almoxarifado = "almoxarifado"; DETAIL.pedido = "pedido-";
 
+/* ================= Painel executivo por permissão (1.5.1) ================= */
+// quem não é administrador vê no painel só as áreas dos módulos liberados para ele
+function limitDash(html) {
+  const L = m => W.level(m) >= 1, t = document.createElement("template"); t.innerHTML = html; const R = t.content;
+  const sub = R.querySelector(".dx-title .sub"); if (sub) sub.textContent = "Indicadores das áreas liberadas para você · " + (sub.textContent.split("·").pop() || "").trim();
+  R.querySelectorAll(".banner").forEach(b => { if (b.querySelector('[data-a="newPartner"]') || (b.querySelector('[data-v="compras"]') && !L("compras"))) b.remove(); });
+  R.querySelectorAll('.dx-kpi[data-v]').forEach(k => { if (!L(k.dataset.v)) k.remove(); });
+  R.querySelectorAll("section.dx-sec").forEach(sec => { if (!sec.querySelector(".dx-kpi")) { sec.remove(); return; } sec.querySelectorAll('.dx-sech [data-a="nav"][data-v]').forEach(b => { if (!L(b.dataset.v)) b.remove(); }); });
+  const dxa = R.querySelector("section.dxa"); if (dxa && !L("financeiro") && !L("tarefas")) dxa.remove();
+  const td = R.querySelector("section.dash-taskdue"); if (td && !L("tarefas")) td.remove();
+  R.querySelectorAll(".dx-stack > section.panel").forEach(p => { const crm = p.querySelector('[data-a="openOpp"]') || /atividades comerciais/i.test(p.querySelector("h2")?.textContent || ""), ent = /Entregas e projetos/i.test(p.querySelector("h2")?.textContent || "");
+    if ((crm && !L("crm")) || (ent && !L("vendas") && !L("projetos"))) p.remove(); else p.querySelectorAll('[data-a="nav"][data-v]').forEach(b => { if (!L(b.dataset.v)) b.remove(); }); });
+  R.querySelectorAll(".dx-stack").forEach(x => { if (!x.children.length) x.remove(); }); R.querySelectorAll(".dx-grid2").forEach(x => { if (!x.children.length) x.remove(); });
+  const CH = { chSales: "vendas", chFunnel: "crm", chOSStatus: "os", chOFStatus: "fabricacao" };
+  Object.entries(CH).forEach(([id, m]) => { if (!L(m)) R.getElementById(id)?.closest(".panel")?.remove(); });
+  R.querySelectorAll("section.cgrid").forEach(g => { if (!g.children.length) g.remove(); });
+  if (!R.querySelector("section.cgrid")) [...R.querySelectorAll(".dx-sech")].filter(h => /Gráficos/.test(h.textContent) && !h.closest("section")).forEach(h => h.remove());
+  if (!R.querySelector(".dx-kpi, section.panel, section.cgrid")) R.append(document.createRange().createContextualFragment(`<div class="empty" style="margin-top:12px">Nenhum indicador liberado para o seu acesso. Use o menu ao lado para abrir as áreas em que você trabalha.</div>`));
+  const d = document.createElement("div"); d.append(R); return d.innerHTML;
+}
+
 // custos da O.S. passam a incluir despesas e horas registradas na execução
 if (typeof osCosts === "function") { const _oc = osCosts; osCosts = function (o) { const c = _oc(o), L = atvsOf(o.id), dep = L.reduce((t, a) => t + despTotal(a), 0), h = L.reduce((t, a) => t + execMin(a), 0) / 60, mo = h * num(S.settings.custoHora); return { ...c, dep: r2(c.dep + dep), mo: r2(c.mo + mo), horas: r2(c.horas + h), total: r2(c.total + dep + mo) }; }; }
 
@@ -1809,7 +1831,7 @@ render = function () {
     if (!W._osxLanding && W.ready && W.me) { W._osxLanding = true; refreshAssignees(); refreshStaged().then(() => { if (W._osxStaged?.size) render(); });
       const deep = /^#(atv-|atividades)/.test(location.hash || "");
       if (deep && UI.view !== "atv" && /^#atv-/.test(location.hash)) { setView("atv", decodeURIComponent(location.hash.slice(5))); return; }
-      if (UI.view === "painel" && !deep && !isMgr() && !isColab() && W.level("financeiro") < 1) { setView("atividades"); return; } }
+      }
   } catch (e) { console.error(e); }
   setTimeout(loadThumbs, 30);
 };
