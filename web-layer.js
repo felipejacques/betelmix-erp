@@ -11,10 +11,10 @@ const MAX_UPLOAD_MB = Number(CFG.maxUploadMb || 20);
 const DEVICE_ONLY_SETTINGS = ["theme", "taskSort"];
 const MASS_DELETE_LIMIT = 25;
 // coleções da execução de O.S. (atividades e assinaturas) que só existem na versão web
-for (const c of ["osAtv", "osAss"]) { if (!COLLS.includes(c)) COLLS.push(c); if (!S[c]) S[c] = []; }
+for (const c of ["osAtv", "osAss", "itemCats"]) { if (!COLLS.includes(c)) COLLS.push(c); if (!S[c]) S[c] = []; }
 
 /* ---------- espelho das regras do servidor (Code.gs) ---------- */
-const MODULE_COLLS = { financeiro:["finance"], relatorios:[], crm:["opps"], parceiros:["partners"], orcamentos:["quotes"], vendas:["sales"], projetos:["projects"], tarefas:["tasks","taskRules","boards"], catalogo:["items"], os:["sos","osAtv","osAss"], ativos:["assets"], documentos:["docs"], fabricacao:["mos"], compras:["prs","pos"], estoque:["moves"], ajustes:["settings"] };
+const MODULE_COLLS = { financeiro:["finance"], relatorios:[], crm:["opps"], parceiros:["partners"], orcamentos:["quotes"], vendas:["sales"], projetos:["projects"], tarefas:["tasks","taskRules","boards"], catalogo:["items","itemCats"], os:["sos","osAtv","osAss"], ativos:["assets"], documentos:["docs"], fabricacao:["mos"], compras:["prs","pos"], estoque:["moves"], ajustes:["settings"] };
 const MODULE_LABELS = { financeiro:"Financeiro", relatorios:"Relatórios", crm:"CRM", parceiros:"Clientes e fornecedores", orcamentos:"Orçamentos", vendas:"Vendas e contratos", projetos:"Projetos", tarefas:"Tarefas", catalogo:"Produtos e serviços", os:"Ordens de serviço", ativos:"Ativos e manutenção", documentos:"Documentos", fabricacao:"Ordens de fabricação", compras:"Compras", estoque:"Estoque", ajustes:"Configurações" };
 const ACTION_LABELS = { excluir:"Excluir, mover para a lixeira e restaurar", baixa:"Dar baixa financeira (pagar e receber)", folha:"Ver e lançar folha de pagamento e salários", exportar:"Exportar PDF, CSV e backup" };
 const SHARED_WRITE = ["alertStates"];
@@ -247,15 +247,17 @@ async function uploads() {
     const doc = byId("docs", it.docId);
     if (!doc) { await IDB.del(k); continue; }
     if (W.outbox["docs|" + doc.id] && !W.base["docs|" + doc.id]) continue;   // o registro ainda não chegou ao servidor
+    W.upState = W.upState || {}; W.upState[doc.id] = "enviando";
     try {
       const data = await blobToB64(it.blob);
       const r = await api("uploadFile", { docId: doc.id, name: it.name, mime: it.mime, data, ref: doc.reference || "", cat: doc.category || "" }, 300000);
       await IDB.set("fc:" + doc.id, { blob: it.blob, name: it.name, mime: it.mime });
       await IDB.del(k);
       const cur = byId("docs", doc.id); if (cur) { W.quiet = true; try { Store.put("docs", { ...cur, driveFileId: r.fileId, pendingUpload: false, storage: "drive", sizeBytes: r.size || cur.sizeBytes }); } finally { W.quiet = false; } }
+      delete W.upState[doc.id];
     } catch (e) {
-      if (e.code === "FORBIDDEN" || e.code === "VALIDATION") { await IDB.del(k); toast(`Anexo ${it.name} não enviado: ${e.message}`); }
-      else throw e;
+      if (e.code === "FORBIDDEN" || e.code === "VALIDATION") { await IDB.del(k); W.upState[doc.id] = "recusado"; toast(`Anexo ${it.name} não enviado: ${e.message}`); }
+      else { W.upState[doc.id] = "falhou"; throw e; }
     }
   }
   W.uploadsPending = (await IDB.keys("up:")).length;

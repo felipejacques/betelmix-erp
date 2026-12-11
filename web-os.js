@@ -21,7 +21,7 @@ const MODAL = [["campo", "Campo"], ["galpao", "Galpão"], ["munck", "Munck"]];
 const SIT = [["afazer", "A fazer"], ["execucao", "Em execução"], ["revisao", "Aguardando revisão"], ["correcao", "Correção solicitada"], ["finalizada", "Finalizada"]];
 const SIT_OWNER_EDIT = ["afazer", "execucao", "correcao"];
 const DESP_CAT = [["combustivel", "Combustível"], ["pedagio", "Pedágio"], ["estacionamento", "Estacionamento"], ["alimentacao", "Alimentação"], ["hospedagem", "Hospedagem"], ["material", "Material comprado em campo"], ["locacao", "Locação de ferramenta/equipamento"], ["outros", "Outros"]];
-const MAT_ORIG = [["betelmix", "BetelMIX"], ["cliente", "Recebido do cliente"]];
+const MAT_ORIG = [["betelmix", "Estoque BetelMIX"], ["cliente", "Recebido do cliente"], ["compra", "Comprado para esta O.S."]];
 const MAT_NAT = [["consumivel", "Insumo / consumível"], ["retornavel", "Ferramenta ou equipamento retornável"]];
 const DECISAO = [["pendente", "Pendente"], ["aprovado", "Aprovado"], ["recusado", "Recusado"]];
 const FORMA = [["presencial", "Presencial"], ["whatsapp", "WhatsApp"], ["email", "E-mail"], ["telefone", "Telefone"], ["documento", "Documento assinado"]];
@@ -41,13 +41,17 @@ const clientName = o => !o ? "—" : o.interna ? ([o.setor, o.projetoInterno, o.
 const modalLabel = o => label(MODAL, o?.modalidade || "campo");
 const sitPill = s => `<span class="osx-sit osx-${esc(s || "afazer")}">${esc(label(SIT, s || "afazer"))}</span>`;
 const hm = s => { const m = /^(\d{1,2}):(\d{2})/.exec(s || ""); return m ? (+m[1]) * 60 + (+m[2]) : null; };
-const durMin = (i, f) => { const a = hm(i), b = hm(f); return a == null || b == null ? null : b - a; };
 const fmtDur = m => m == null || isNaN(m) ? "—" : `${m < 0 ? "-" : ""}${Math.floor(Math.abs(m) / 60)}h${String(Math.abs(m) % 60).padStart(2, "0")}`;
 const dtMs = s => s ? new Date(s).getTime() : NaN;
 const fmtDTl = s => s ? `${fmt(s.slice(0, 10))} ${s.slice(11, 16)}` : "—";
 const nowLocal = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
 const nowHM = () => { const d = new Date(); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
-const execMin = a => (a.execucoes || []).reduce((t, x) => { const d = durMin(x.inicio, x.fim); return t + (d > 0 ? d : 0); }, 0);
+// duração de um registro de execução: aceita término no dia seguinte (dataFim) e registros antigos sem dataFim
+const execDT = (d, h) => d && h ? new Date(`${d}T${h}:00`).getTime() : NaN;
+const durExec = x => { const a = execDT(x.data, x.inicio), b = execDT(x.dataFim || x.data, x.fim); return isNaN(a) || isNaN(b) ? null : Math.round((b - a) / 60000); };
+const execPeriod = x => `${fmt(x.data)} ${x.inicio || "?"} – ${x.dataFim && x.dataFim !== x.data ? fmt(x.dataFim) + " " : ""}${x.fim || "?"}`;
+const execMin = a => (a.execucoes || []).reduce((t, x) => { const d = durExec(x); return t + (d > 0 ? d : 0); }, 0);
+const addDay = d => { const t = new Date(d + "T12:00:00"); t.setDate(t.getDate() + 1); return t.toISOString().slice(0, 10); };
 const docsOf = (atvId, pred) => live(S.docs).filter(d => d.reference === "osatv:" + atvId && !d.substituidoPor && (!pred || pred(d)));
 const fotosOf = atvId => docsOf(atvId, d => (d.vinculo?.tipo || "geral") !== "despesa");
 const despTotal = a => r2((a.despesas || []).reduce((t, d) => t + num(d.valor), 0));
@@ -101,7 +105,7 @@ function munckCalc(k = {}) {
   return { km, fora: !isNaN(t.saida) && !isNaN(t.ret) ? Math.round((t.ret - t.saida) / 60000) : null, op: !isNaN(t.ini) && !isNaN(t.fim) ? Math.round((t.fim - t.ini) / 60000) : null, erros: e,
     completo: !isNaN(t.saida) && !isNaN(t.ret) && !isNaN(t.ini) && !isNaN(t.fim) && has(k.odoSaida) && has(k.odoRetorno) };
 }
-function execErrors(a) { const e = []; (a.execucoes || []).forEach(x => { const d = durMin(x.inicio, x.fim); if (d != null && d <= 0) e.push(`Registro de ${fmt(x.data)}: término (${x.fim}) antes ou igual ao início (${x.inicio}).`); }); return e; }
+function execErrors(a) { const e = []; (a.execucoes || []).forEach(x => { const d = durExec(x); if (d != null && d <= 0) e.push(`Registro de ${execPeriod(x)}: término antes ou igual ao início.`); if (d > 24 * 60) e.push(`Registro de ${execPeriod(x)}: mais de 24 horas seguidas; confira as datas.`); }); return e; }
 function matSaldo(m) { return r2(num(m.qtdSaida) - num(m.qtdConsumida) - num(m.qtdDevolvida)); }
 
 /* resumo apresentado ao cliente (o que a assinatura confirma) */
@@ -109,10 +113,12 @@ function resumoAtv(a) {
   const o = osOf(a), L = [];
   L.push(`${a.tipo === "extra" ? "SERVIÇO EXTRA" : "SERVIÇO PREVISTO"}: ${a.titulo || ""}`);
   if (a.tipo === "extra") { if (a.descricao) L.push(`Solicitado/executado: ${a.descricao}`); if (a.motivo) L.push(`Motivo: ${a.motivo}`); if (a.solicitadoPor) L.push(`Solicitado por: ${a.solicitadoPor}`); }
-  [...(a.execucoes || [])].sort((x, y) => `${x.data}${x.inicio}`.localeCompare(`${y.data}${y.inicio}`)).forEach(x => L.push(`${fmt(x.data)} das ${x.inicio || "?"} às ${x.fim || "?"} (${fmtDur(durMin(x.inicio, x.fim))}): ${x.descricao || ""}${x.pendencias ? ` | Pendências: ${x.pendencias}` : ""}`));
+  [...(a.execucoes || [])].sort((x, y) => `${x.data}${x.inicio}`.localeCompare(`${y.data}${y.inicio}`)).forEach(x => L.push(`${execPeriod(x)} (${fmtDur(durExec(x))}): ${x.descricao || ""}${x.pendencias ? ` | Pendências: ${x.pendencias}` : ""}${x.orientacoes ? ` | Orientações: ${x.orientacoes}` : ""}`));
   if (o?.modalidade === "munck" && a.munck) { const k = a.munck, c = munckCalc(k); L.push(`Munck: saída ${fmtDTl(k.saidaEm)}, chegada ${fmtDTl(k.chegadaEm)}, operação ${fmtDTl(k.inicioOp)} a ${fmtDTl(k.fimOp)}, retorno ${fmtDTl(k.retornoEm)}; local: ${k.local || o.local || ""}; ${c.km != null ? c.km.toLocaleString("pt-BR") + " km" : "km não informado"}; tempo fora da base ${fmtDur(c.fora)}; tempo de operação ${fmtDur(c.op)}.`); }
   const mats = (a.materiais || []).filter(m => num(m.qtdConsumida) > 0);
   if (mats.length) L.push("Materiais aplicados: " + mats.map(m => `${m.item} ${fmtQ(m.qtdConsumida)} ${m.unidade || ""} (${label(MAT_ORIG, m.origem)})`).join("; "));
+  const fts = fotosOf(a.id).filter(d => d.noRelatorio !== false);
+  if (fts.length) L.push(`Fotos (${fts.length}): ` + fts.map(d => d.legenda || label(PHOTO_LINK, d.vinculo?.tipo) || d.fileName).join("; "));
   return L.join("\n");
 }
 function resumoTexto(osId, ids) {
@@ -209,10 +215,15 @@ function formModal(key, cfg) {
 const dropDraft = key => { try { localStorage.removeItem("osx-draft:" + key); } catch (_) { } };
 
 /* ================= Quadro Geral de Atividades ================= */
+const wide = () => window.innerWidth >= 760;
+function openAtv(id) { if (UI.view === "atividades" && wide()) { UI.oqSel = id; render(); const d = document.querySelector(".osx-detail"); if (d) d.scrollTop = 0; } else setView("atv", id); }
+const osResp = o => lc(o?.responsavel);
+const osNeedsResp = o => !!o && !o.deletedAt && !osResp(o) && !o.relatorioFinal && !["faturada", "cancelada", "concluida", "aprovada"].includes(o.status);
+const matPoder = m => r2(m.natureza === "retornavel" ? num(m.qtdSaida) - num(m.qtdDevolvida) : num(m.qtdSaida) - num(m.qtdConsumida) - num(m.qtdDevolvida));
 function vQuadro() {
-  UI.oq = UI.oq || { sit: "abertas", mod: "", resp: "", prazo: "", q: "" };
-  const F = UI.oq, mgr = isMgr(), today = todayISO();
-  let list = live(S.osAtv).filter(a => mgr || isOwner(a));
+  UI.oq = UI.oq || { sit: "abertas", mod: "", resp: "", osResp: "", prazo: "", q: "", tab: "atv" };
+  const F = UI.oq, mgr = isMgr(), today = todayISO(), tab = F.tab || "atv";
+  let list = live(S.osAtv).filter(a => mgr || (isOwner(a) && !osOf(a)?.rascunho));
   const all = list.length;
   list = list.filter(a => {
     const o = osOf(a);
@@ -220,37 +231,60 @@ function vQuadro() {
     if (F.sit && F.sit !== "abertas" && F.sit !== "todas" && (a.situacao || "afazer") !== F.sit) return false;
     if (F.mod && (o?.modalidade || "campo") !== F.mod) return false;
     if (mgr && F.resp && lc(a.responsavel) !== F.resp) return false;
+    if (mgr && F.osResp === "__sem" && osResp(o)) return false;
+    if (mgr && F.osResp && F.osResp !== "__sem" && osResp(o) !== F.osResp) return false;
     if (F.prazo === "atrasadas" && !(a.prazo && a.prazo < today && a.situacao !== "finalizada")) return false;
     if (F.prazo === "hoje" && a.prazo !== today) return false;
     if (F.prazo === "semana" && !(a.prazo && a.prazo >= today && a.prazo <= addDays(today, 7))) return false;
-    if (F.q) { const t = [o?.numero, clientName(o), a.titulo, nameOf(a.responsavel), o?.local].join(" ").toLowerCase(); if (!t.includes(F.q.toLowerCase())) return false; }
+    if (F.q) { const t = [o?.numero, clientName(o), a.titulo, nameOf(a.responsavel), nameOf(o?.responsavel), o?.local, label(OS_TYPES, o?.tipo)].join(" ").toLowerCase(); if (!t.includes(F.q.toLowerCase())) return false; }
     return true;
   }).sort((a, b) => (a.prazo || "9999").localeCompare(b.prazo || "9999") || String(osOf(a)?.numero || "").localeCompare(String(osOf(b)?.numero || "")));
-  const resps = mgr ? [...new Set(live(S.osAtv).map(a => lc(a.responsavel)).filter(Boolean))].map(e => [e, nameOf(e)]) : [];
+  const people = mgr ? [...new Set([...live(S.osAtv).map(a => lc(a.responsavel)), ...live(S.sos).map(osResp)].filter(Boolean))].map(e => [e, nameOf(e)]).sort((a, b) => a[1].localeCompare(b[1], "pt-BR")) : [];
   const counts = Object.fromEntries(SIT.map(([k]) => [k, live(S.osAtv).filter(a => (mgr || isOwner(a)) && (a.situacao || "afazer") === k).length]));
+  const semResp = mgr ? live(S.sos).filter(osNeedsResp) : [], drafts = mgr ? live(S.sos).filter(o => o.rascunho && !o.deletedAt) : [];
+  const card = a => { const o = osOf(a), late = a.prazo && a.prazo < today && a.situacao !== "finalizada";
+    return `<button type="button" class="osx-card ${UI.oqSel === a.id ? "sel" : ""}" data-a="osxOpen" data-id="${esc(a.id)}">
+      <div class="osx-card-top"><b>${esc(o?.numero || "O.S.")}</b><span class="osx-mod osx-m-${esc(o?.modalidade || "campo")}">${esc(modalLabel(o))}</span>${a.tipo === "extra" ? `<span class="osx-mod">Extra</span>` : ""}${o?.rascunho ? `<span class="osx-mod osx-warn">Rascunho</span>` : ""}<span class="sp"></span>${sitPill(a.situacao)}</div>
+      <div class="osx-card-t">${esc(a.titulo || "Atividade")}</div>
+      <div class="osx-card-m"><span>${esc(clientName(o))}</span>${o?.tipo ? `<span>${esc(label(OS_TYPES, o.tipo))}</span>` : ""}<span>👤 ${esc(nameOf(a.responsavel))}</span>${mgr ? `<span>${osResp(o) ? "Resp. O.S.: " + esc(nameOf(o.responsavel)) : `<span class="osx-warn">O.S. sem responsável</span>`}</span>` : ""}<span class="${late ? "neg" : ""}">📅 ${a.prazo ? fmt(a.prazo) : "sem prazo"}${late ? " · atrasada" : ""}</span></div>
+      ${a.situacao === "correcao" && a.correcao?.texto ? `<div class="osx-card-c">Correção: ${esc(a.correcao.texto)}</div>` : ""}</button>`; };
+  const split = tab === "atv" && wide() && UI.oqSel && byId("osAtv", UI.oqSel);
+  const body = tab === "mat" ? matPoderHTML() : (list.length ? `<div class="osx-list">${list.map(card).join("")}</div>`
+    : emptyBox(all ? "Nenhuma atividade com estes filtros." : mgr ? "Nenhuma atividade ainda. Abra uma O.S., escolha o responsável e atribua as atividades." : "Nenhuma atividade atribuída a você no momento."));
   return `<div class="ph"><div><h1>Quadro de atividades</h1><div class="sub">${mgr ? "Todas as atividades das ordens de serviço: campo, galpão e Munck." : "As atividades atribuídas a você, com o número da O.S. e o que precisa para executar."}</div></div><span class="sp"></span>${isEd() ? `<button class="btn primary" data-a="osxNewOS">${ic("plus")}Nova O.S.</button>` : ""}</div>
   ${uploadStatus()}
-  <div class="osx-counts">${SIT.map(([k, l]) => `<button type="button" class="osx-count ${F.sit === k ? "on" : ""}" data-a="osxSit" data-v="${k}"><b>${counts[k]}</b><span>${l}</span></button>`).join("")}</div>
+  ${semResp.length ? `<div class="banner osx-warnbox"><b>${semResp.length} O.S. em aberto sem responsável.</b> ${semResp.slice(0, 6).map(o => `<button type="button" class="link-btn" data-a="openOS" data-id="${esc(o.id)}">${esc(o.numero)}</button>`).join(" ")}${semResp.length > 6 ? " …" : ""} <button type="button" class="btn sm" data-a="osxF2" data-k="osResp" data-v="__sem">Filtrar</button></div>` : ""}
+  ${drafts.length ? `<div class="banner"><b>${drafts.length} O.S. em rascunho</b> (ainda não liberadas para execução: os colaboradores não as veem). ${drafts.slice(0, 6).map(o => `<button type="button" class="link-btn" data-a="openOS" data-id="${esc(o.id)}">${esc(o.numero)}</button>`).join(" ")}</div>` : ""}
+  <div class="tabs osx-tabs"><button class="${tab === "atv" ? "on" : ""}" data-a="osxTab" data-v="atv">Atividades</button><button class="${tab === "mat" ? "on" : ""}" data-a="osxTab" data-v="mat">Materiais em poder${(() => { const n = matPoderRows().length; return n ? ` (${n})` : ""; })()}</button></div>
+  ${tab === "atv" ? `<div class="osx-counts">${SIT.map(([k, l]) => `<button type="button" class="osx-count ${F.sit === k ? "on" : ""}" data-a="osxSit" data-v="${k}"><b>${counts[k]}</b><span>${l}</span></button>`).join("")}</div>
   <div class="osx-filters">
-    <input class="in" id="osxQ" placeholder="Buscar O.S., cliente, atividade…" value="${esc(F.q)}" aria-label="Buscar">
+    <input class="in" id="osxQ" placeholder="Buscar O.S., cliente, atividade, responsável…" value="${esc(F.q)}" aria-label="Buscar">
     <select class="in" data-c="osxF" data-k="sit" aria-label="Situação">${opts([["abertas", "Em aberto"], ["todas", "Todas"], ...SIT], F.sit)}</select>
     <select class="in" data-c="osxF" data-k="mod" aria-label="Tipo de atendimento">${opts(MODAL, F.mod, "Campo, galpão e Munck")}</select>
-    ${mgr ? `<select class="in" data-c="osxF" data-k="resp" aria-label="Responsável">${opts(resps, F.resp, "Todos os responsáveis")}</select>` : ""}
+    ${mgr ? `<select class="in" data-c="osxF" data-k="resp" aria-label="Responsável pela atividade">${opts(people, F.resp, "Responsável pela atividade: todos")}</select>
+    <select class="in" data-c="osxF" data-k="osResp" aria-label="Responsável pela O.S.">${opts([["__sem", "O.S. sem responsável"], ...people], F.osResp, "Responsável pela O.S.: todos")}</select>` : ""}
     <select class="in" data-c="osxF" data-k="prazo" aria-label="Prazo">${opts([["atrasadas", "Atrasadas"], ["hoje", "Vencem hoje"], ["semana", "Próximos 7 dias"]], F.prazo, "Qualquer prazo")}</select>
-  </div>
-  ${list.length ? `<div class="osx-list">${list.map(a => { const o = osOf(a), late = a.prazo && a.prazo < today && a.situacao !== "finalizada";
-    return `<button type="button" class="osx-card" data-a="osxOpen" data-id="${esc(a.id)}">
-      <div class="osx-card-top"><b>${esc(o?.numero || "O.S.")}</b><span class="osx-mod osx-m-${esc(o?.modalidade || "campo")}">${esc(modalLabel(o))}</span>${a.tipo === "extra" ? `<span class="osx-mod">Extra</span>` : ""}<span class="sp"></span>${sitPill(a.situacao)}</div>
-      <div class="osx-card-t">${esc(a.titulo || "Atividade")}</div>
-      <div class="osx-card-m"><span>${esc(clientName(o))}</span>${o?.tipo ? `<span>${esc(label(OS_TYPES, o.tipo))}</span>` : ""}<span>👤 ${esc(nameOf(a.responsavel))}</span><span class="${late ? "neg" : ""}">📅 ${a.prazo ? fmt(a.prazo) : "sem prazo"}${late ? " · atrasada" : ""}</span></div>
-      ${a.situacao === "correcao" && a.correcao?.texto ? `<div class="osx-card-c">Correção: ${esc(a.correcao.texto)}</div>` : ""}</button>`; }).join("")}</div>`
-    : emptyBox(all ? "Nenhuma atividade com estes filtros." : mgr ? "Nenhuma atividade ainda. Abra uma O.S. e atribua as atividades aos responsáveis." : "Nenhuma atividade atribuída a você no momento.")}`;
+  </div>` : ""}
+  ${split ? `<div class="osx-split"><div class="osx-split-list">${body}</div><div class="osx-detail">${vAtvHTML(UI.oqSel, true)}</div></div>` : body}`;
 }
-
+function matPoderRows() {
+  const rows = [];
+  live(S.osAtv).filter(a => isMgr() || isOwner(a)).forEach(a => (a.materiais || []).forEach(m => { const q = matPoder(m); if (q > 1e-9) rows.push({ a, m, q }); }));
+  return rows;
+}
+function matPoderHTML() {
+  const rows = matPoderRows();
+  if (!rows.length) return emptyBox("Nenhum material em poder de colaboradores: tudo o que foi retirado está aplicado ou devolvido.");
+  return `<div class="muted" style="margin-bottom:8px">Saldo = retirado − aplicado − devolvido (ferramentas: retirado − devolvido). Confira a devolução antes de finalizar a O.S.</div>
+  <div class="tbwrap"><table class="tb"><thead><tr><th>Item</th><th class="num">Em poder</th><th>Tipo</th><th>Com</th><th>O.S. / atividade</th><th>Retirado em</th><th>Estoque</th></tr></thead><tbody>
+  ${rows.map(({ a, m, q }) => { const o = osOf(a), st = stockStatus(a, m); return `<tr><td><b>${esc(m.item)}</b> <small class="muted">${esc(m.unidade || "")}</small></td><td class="num neg">${fmtQ(q)}</td><td>${esc(label(MAT_NAT, m.natureza) || "")}</td><td>${esc(nameOf(m.responsavel || a.responsavel))}</td><td><button type="button" class="link-btn" data-a="osxOpen" data-id="${esc(a.id)}">${esc(o?.numero || "")} · ${esc(a.titulo || "")}</button></td><td>${fmt(m.data)}</td><td>${st}</td></tr>`; }).join("")}
+  </tbody></table></div>`;
+}
 /* ================= Tela da atividade (execução) ================= */
-function vAtv() {
-  const a = byId("osAtv", UI.id), o = osOf(a);
-  const back = `<div class="row" style="margin-bottom:6px"><button class="btn sm ghost" data-a="nav" data-v="atividades">${ic("left")}Quadro de atividades</button>${o && isMgr() ? `<button class="btn sm ghost" data-a="openOS" data-id="${esc(o.id)}">Abrir ${esc(o.numero)}</button>` : ""}</div>`;
+function vAtv() { return vAtvHTML(UI.id, false); }
+function vAtvHTML(id, embedded) {
+  const a = byId("osAtv", id), o = osOf(a);
+  const back = `<div class="row" style="margin-bottom:6px">${embedded ? `<button class="btn sm ghost" data-a="osxCloseSel">${ic("x")}Fechar</button>` : `<button class="btn sm ghost" data-a="nav" data-v="atividades">${ic("left")}Quadro de atividades</button>`}${o && isMgr() ? `<button class="btn sm ghost" data-a="openOS" data-id="${esc(o.id)}">Abrir ${esc(o.numero)}</button>` : ""}</div>`;
   if (!a || (!isMgr() && !isOwner(a))) return back + emptyBox("Atividade não encontrada ou sem permissão de acesso.");
   const ed = canEditAtv(a), mod = o?.modalidade || "campo", sig = sigState(a.id), extras = live(S.osAtv).filter(x => x.osId === a.osId && x.tipo === "extra" && (isMgr() || isOwner(x)) && x.id !== a.id);
   const partner = o && byId("partners", o.partnerId), tel = o?.contatoTelefone || (partner?.contatos || []).find(c => c.telefone)?.telefone || "";
@@ -259,14 +293,17 @@ function vAtv() {
   return `${back}
   <div class="ph"><div><h1>${esc(a.titulo || "Atividade")}</h1><div class="row" style="margin-top:6px">${sitPill(a.situacao)}<span class="osx-mod osx-m-${esc(mod)}">${esc(modalLabel(o))}</span>${a.tipo === "extra" ? `<span class="osx-mod">Serviço extra</span>` : ""}<span class="chip" style="max-width:none">${esc(o?.numero || "")}</span></div></div></div>
   ${uploadStatus()}
+  ${W._osxStaged?.has(a.id) && ed ? `<div class="banner osx-warnbox">Há fotos escolhidas que ainda não foram salvas nesta atividade (por exemplo, se a página recarregou ao abrir a câmera). <button type="button" class="btn sm primary" data-a="osxRecover" data-id="${esc(a.id)}">Recuperar e salvar</button> <button type="button" class="btn sm ghost" data-a="osxDiscard" data-id="${esc(a.id)}">Descartar</button></div>` : ""}
+  <nav class="osx-secnav" aria-label="Seções da atividade">${[["servico", "Serviço"], ["horarios", mod === "munck" ? "Munck e horários" : "Horários"], ["materiais", "Materiais"], ["despesas", "Despesas"], ["fotos", "Fotos"], ["assinatura", "Assinatura"]].map(([k, l]) => `<button type="button" data-a="osxGo" data-v="${k}">${l}</button>`).join("")}</nav>
   ${a.situacao === "correcao" ? `<div class="banner osx-corr"><b>Correção solicitada${a.correcao?.por ? " por " + esc(a.correcao.porNome || nameOf(a.correcao.por)) : ""}:</b> ${esc(a.correcao?.texto || "")}</div>` : ""}
   ${a.situacao === "revisao" && !isEd() ? `<div class="banner">Enviado para revisão. A gestão vai conferir e finalizar ou devolver com instruções.</div>` : ""}
-  <section class="sec"><h2>Dados da O.S.</h2><div class="osx-kv">
+  <section class="sec" id="osxSec-servico"><h2>Dados da O.S.</h2><div class="osx-kv">
     <div><span>Cliente / identificação</span><b>${esc(clientName(o))}</b></div>
     <div><span>Tipo de serviço</span><b>${esc(modalLabel(o))}${o?.tipo ? " · " + esc(label(OS_TYPES, o.tipo)) : ""}</b></div>
     <div><span>Local</span><b>${esc(o?.local || "—")}</b></div>
     <div><span>Contato</span><b>${esc(o?.contato || "—")}${tel ? ` · <a href="tel:${esc(digits(tel))}">${esc(tel)}</a>` : ""}</b></div>
-    <div><span>Responsável</span><b>${esc(nameOf(a.responsavel))}</b></div>
+    <div><span>Responsável pela atividade</span><b>${esc(nameOf(a.responsavel))}</b></div>
+    ${o?.responsavel ? `<div><span>Responsável pela O.S.</span><b>${esc(nameOf(o.responsavel))}</b></div>` : ""}
     <div><span>Prazo</span><b>${a.prazo ? fmt(a.prazo) : "—"}</b></div>
     ${o?.equipamentoTxt || o?.setor || o?.projetoInterno ? `<div><span>Equipamento / setor / projeto</span><b>${esc([o.equipamentoTxt, o.setor, o.projetoInterno].filter(Boolean).join(" · "))}</b></div>` : ""}
   </div>
@@ -275,25 +312,26 @@ function vAtv() {
   ${a.tipo === "extra" ? `<div class="osx-text"><span>Serviço extra (fora do escopo)</span>${esc(a.descricao || "")}${a.motivo ? `<br><small>Motivo: ${esc(a.motivo)}</small>` : ""}${a.solicitadoPor ? `<br><small>Solicitado por: ${esc(a.solicitadoPor)}</small>` : ""}${a.paiId ? `<br><small>Ligado a: ${esc(byId("osAtv", a.paiId)?.titulo || "")}</small>` : ""}</div>${ed && isOwner(a) ? `<button class="btn sm" data-a="osxEditExtra" data-id="${esc(a.id)}">Editar dados do extra</button>` : ""}` : ""}
   </section>
 
-  ${mod === "munck" ? munckSection(a, ed) : ""}
+  <div id="osxSec-horarios"></div>${mod === "munck" ? munckSection(a, ed) : ""}
 
   <section class="sec"><h2>Execução<span class="sp"></span>${ed ? `<button class="btn sm primary" data-a="osxExec" data-id="${esc(a.id)}">${ic("plus")}Registrar execução</button>` : ""}</h2>
    ${errs.length ? `<div class="banner osx-corr">${errs.map(esc).join("<br>")}</div>` : ""}
-   ${execs.length ? execs.map(x => `<div class="osx-exec"><div class="osx-exec-h"><b>${fmt(x.data)}</b><span>${esc(x.inicio || "?")} – ${esc(x.fim || "?")}</span><span class="chip">${fmtDur(durMin(x.inicio, x.fim))}</span><span class="sp"></span>${ed ? `<button class="btn sm ghost" data-a="osxExec" data-id="${esc(a.id)}" data-rid="${esc(x.id)}">Editar</button>` : ""}</div>
-     <div>${esc(x.descricao || "")}</div>${x.ocorrencias ? `<div class="muted">Ocorrências: ${esc(x.ocorrencias)}</div>` : ""}${x.pendencias ? `<div class="muted">Pendências: ${esc(x.pendencias)}</div>` : ""}${x.proximos ? `<div class="muted">Próximos passos: ${esc(x.proximos)}</div>` : ""}
+   ${execs.length ? execs.map(x => `<div class="osx-exec"><div class="osx-exec-h"><b>${esc(execPeriod(x))}</b><span class="chip">${fmtDur(durExec(x))}</span><span class="sp"></span>${ed ? `<button class="btn sm ghost" data-a="osxExec" data-id="${esc(a.id)}" data-rid="${esc(x.id)}">Editar</button>` : ""}</div>
+     <div>${esc(x.descricao || "")}</div>${x.ocorrencias ? `<div class="muted">Ocorrências: ${esc(x.ocorrencias)}</div>` : ""}${x.pendencias ? `<div class="muted">Pendências: ${esc(x.pendencias)}</div>` : ""}${x.proximos ? `<div class="muted">Próximos passos: ${esc(x.proximos)}</div>` : ""}${x.orientacoes ? `<div class="muted">Orientações: ${esc(x.orientacoes)}</div>` : ""}
      ${photoGrid(fotosOf(a.id).filter(d => d.vinculo?.id === x.id), false, { empty: "" })}</div>`).join("") + `<div class="osx-total">Tempo total: <b>${fmtDur(execMin(a))}</b></div>` : `<div class="muted">Nenhum registro ainda. Use "Registrar execução" para lançar data, hora de início e término e o que foi feito.</div>`}
   </section>
 
-  <section class="sec"><h2>Fotos do atendimento<span class="sp"></span>${ed ? `<button class="btn sm primary" data-a="osxPhoto" data-id="${esc(a.id)}">${ic("plus")}Adicionar fotos</button>` : ""}</h2>
+  <section class="sec" id="osxSec-fotos"><h2>Fotos e anexos do atendimento<span class="sp"></span>${ed ? `<button class="btn sm primary" data-a="osxPhoto" data-id="${esc(a.id)}">${ic("plus")}Adicionar anexo</button>` : ""}</h2>
    ${photoGrid(fotosOf(a.id), ed, { review: isEd(), empty: "Nenhuma foto. Fotografe o atendimento e os materiais levados e trazidos." })}</section>
 
-  <section class="sec"><h2>Materiais e insumos<span class="sp"></span>${ed ? `<button class="btn sm primary" data-a="osxMat" data-id="${esc(a.id)}">${ic("plus")}Adicionar material</button>` : ""}</h2>
-   ${mats.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>Item</th><th>Origem</th><th>Tipo</th><th class="num">Levado</th><th class="num">Aplicado</th><th class="num">Devolvido</th><th class="num">Saldo</th><th>Responsável / data</th><th>Ações</th></tr></thead><tbody>
+  <section class="sec" id="osxSec-materiais"><h2>Materiais e insumos<span class="sp"></span>${ed ? `<button class="btn sm primary" data-a="osxMat" data-id="${esc(a.id)}">${ic("plus")}Adicionar material</button>` : ""}</h2>
+   ${W.level("estoque") >= 2 && mats.some(m => stockLine(m) && Math.abs(stockPending(a, m)) > 1e-9) ? `<div class="banner">Há retiradas ou devoluções ainda não lançadas no estoque. <button type="button" class="btn sm primary" data-a="osxStock" data-id="${esc(a.id)}">Lançar retirada/devolução no estoque</button></div>` : ""}
+   ${mats.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>Item</th><th>Origem</th><th>Tipo</th><th class="num">Levado</th><th class="num">Aplicado</th><th class="num">Devolvido</th><th class="num">Saldo</th><th>Estoque</th><th>Responsável / data</th><th>Ações</th></tr></thead><tbody>
     ${mats.map(m => { const s = matSaldo(m), fotos = fotosOf(a.id).filter(d => d.vinculo?.id === m.id).length;
-      return `<tr><td><b>${esc(m.item)}</b> <small class="muted">${esc(m.unidade || "")}</small>${m.itemId ? ` <small class="chip">estoque</small>` : ""}${fotos ? ` <small class="muted">📷 ${fotos}</small>` : ""}</td><td>${esc(label(MAT_ORIG, m.origem))}</td><td>${esc(m.natureza === "retornavel" ? "Retornável" : "Insumo")}</td><td class="num">${fmtQ(m.qtdSaida)}</td><td class="num">${m.natureza === "retornavel" ? "—" : fmtQ(m.qtdConsumida)}</td><td class="num">${fmtQ(m.qtdDevolvida)}</td><td class="num ${s ? "neg" : ""}">${fmtQ(s)}${s > 0 ? (m.natureza === "retornavel" ? " não devolvido" : " sem destino") : s < 0 ? " a mais" : ""}</td><td>${esc(nameOf(m.responsavel))}<br><small>${fmt(m.data)}</small></td><td>${ed ? `<button class="btn sm ghost" data-a="osxMat" data-id="${esc(a.id)}" data-rid="${esc(m.id)}">Editar</button><button class="btn sm ghost" data-a="osxPhoto" data-id="${esc(a.id)}" data-link="levado" data-rid="${esc(m.id)}">Foto</button>` : ""}</td></tr>`; }).join("")}
+      return `<tr><td><b>${esc(m.item)}</b> <small class="muted">${esc(m.unidade || "")}</small>${m.itemId ? ` <small class="chip">estoque</small>` : ""}${fotos ? ` <small class="muted">📷 ${fotos}</small>` : ""}</td><td>${esc(label(MAT_ORIG, m.origem))}</td><td>${esc(m.natureza === "retornavel" ? "Retornável" : "Insumo")}</td><td class="num">${fmtQ(m.qtdSaida)}</td><td class="num">${m.natureza === "retornavel" ? "—" : fmtQ(m.qtdConsumida)}</td><td class="num">${fmtQ(m.qtdDevolvida)}</td><td class="num ${s ? "neg" : ""}">${fmtQ(s)}${s > 0 ? (m.natureza === "retornavel" ? " não devolvido" : " sem destino") : s < 0 ? " a mais" : ""}</td><td>${stockStatus(a, m)}</td><td>${esc(nameOf(m.responsavel))}<br><small>${fmt(m.data)}</small></td><td>${ed ? `<button class="btn sm ghost" data-a="osxMat" data-id="${esc(a.id)}" data-rid="${esc(m.id)}">Editar</button><button class="btn sm ghost" data-a="osxPhoto" data-id="${esc(a.id)}" data-link="levado" data-rid="${esc(m.id)}">Foto</button>` : ""}</td></tr>`; }).join("")}
    </tbody></table></div>` : `<div class="muted">Nenhum material registrado.</div>`}</section>
 
-  <section class="sec"><h2>Despesas do atendimento<span class="sp"></span>${ed ? `<button class="btn sm primary" data-a="osxDesp" data-id="${esc(a.id)}">${ic("plus")}Adicionar despesa</button>` : ""}</h2>
+  <section class="sec" id="osxSec-despesas"><h2>Despesas do atendimento<span class="sp"></span>${ed ? `<button class="btn sm primary" data-a="osxDesp" data-id="${esc(a.id)}">${ic("plus")}Adicionar despesa</button>` : ""}</h2>
    ${desp.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th class="num">Valor</th><th>Comprovante</th><th>Lançado por</th><th>Ações</th></tr></thead><tbody>
     ${desp.map(d => { const comp = docsOf(a.id, x => x.vinculo?.tipo === "despesa" && x.vinculo.id === d.id);
       return `<tr><td>${fmt(d.data)}</td><td>${esc(label(DESP_CAT, d.categoria))}</td><td>${esc(d.descricao || "")}</td><td class="num">${brl(d.valor)}</td><td>${comp.length ? comp.map(x => `<button type="button" class="link-btn" data-a="webOpenDoc" data-id="${esc(x.id)}">📎 ${esc(x.fileName || "comprovante")}</button>${x.pendingUpload ? ` <small class="osx-up">aguardando envio</small>` : ""}`).join("<br>") : `<span class="osx-warn">sem comprovante</span>`}</td><td>${esc(nameOf(d.responsavel))}</td><td>${ed ? `<button class="btn sm ghost" data-a="osxDesp" data-id="${esc(a.id)}" data-rid="${esc(d.id)}">Editar</button>` : ""}</td></tr>`; }).join("")}
@@ -302,7 +340,7 @@ function vAtv() {
   ${a.tipo !== "extra" ? `<section class="sec"><h2>Serviços extras nesta O.S.<span class="sp"></span>${(isOwner(a) && ed) || isEd() ? `<button class="btn sm" data-a="osxExtra" data-id="${esc(a.id)}">${ic("plus")}Adicionar serviço extra</button>` : ""}</h2>
    ${extras.length ? extras.map(x => `<button type="button" class="osx-card" data-a="osxOpen" data-id="${esc(x.id)}"><div class="osx-card-top"><b>${esc(x.titulo)}</b><span class="sp"></span>${sitPill(x.situacao)}</div><div class="osx-card-m"><span>${esc(x.motivo || "")}</span>${x.revisao?.decisao ? `<span>Revisão: ${esc(label(DECISAO, x.revisao.decisao))}</span>` : ""}${x.aprovacaoComercial?.status ? `<span>Aprovação comercial: ${esc(label(DECISAO, x.aprovacaoComercial.status))}</span>` : ""}</div></button>`).join("") : `<div class="muted">Demanda fora do escopo? Registre como serviço extra, com motivo, tempo, fotos, materiais e despesas próprios.</div>`}</section>` : ""}
 
-  <section class="sec"><h2>Assinatura do cliente</h2>
+  <section class="sec" id="osxSec-assinatura"><h2>Assinatura do cliente</h2>
    <div>${needsSig(o) ? "" : `<div class="muted" style="margin-bottom:6px">${o?.interna ? "Serviço interno: finaliza com validação interna da gestão." : "Galpão: a assinatura do cliente na entrega ou no aceite é opcional."}</div>`}${sigLabel(sig)}</div>
    ${(isOwner(a) && ed) || isEd() ? `<div class="row" style="margin-top:8px"><button class="btn ${sig.st === "ok" ? "" : "primary"}" data-a="osxSign" data-id="${esc(a.id)}">✍️ ${sig.st === "none" ? "Coletar assinatura" : "Coletar nova assinatura"}</button></div>` : ""}
    ${sigsOf(a.osId).filter(s => (s.escopo || []).includes(a.id)).length > 1 ? `<details style="margin-top:8px"><summary>Assinaturas anteriores</summary>${sigsOf(a.osId).filter(s => (s.escopo || []).includes(a.id)).reverse().map(s => `<div class="li"><span>${fmtDT(s.at)}</span><span style="flex:1">${esc(s.nome)} · resumo ${esc(s.hash)}</span><button type="button" class="btn sm ghost" data-a="osxSigView" data-id="${esc(s.id)}">Ver</button></div>`).join("")}</details>` : ""}
@@ -348,6 +386,25 @@ function assigneeOpts(cur) {
   if (cur && !seen.has(lc(cur))) out.unshift([lc(cur), nameOf(cur)]);
   return opts(out, lc(cur), "Escolha o responsável");
 }
+// colaboradores ativos e habilitados (usuários do Controle de Usuários com acesso ativo)
+function activeUsers() {
+  const seen = new Set(), out = [];
+  for (const u of [...(W.users || []).filter(u => u.active).map(u => ({ email: lc(u.email), name: u.name })), ...assigneeCache().map(u => ({ email: lc(u.email), name: u.name }))]) { if (!u.email || seen.has(u.email)) continue; seen.add(u.email); out.push(u); }
+  return out.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email, "pt-BR"));
+}
+const userTxt = u => u.name ? `${u.name} <${u.email}>` : u.email;
+function respInput(name, cur, lbl, opt = {}) {
+  const list = activeUsers(), c = lc(cur), u = list.find(x => x.email === c);
+  return `<label class="f ${opt.cls || ""}">${lbl}<input class="in" name="${name}" list="osxUsers" autocomplete="off" placeholder="Digite o nome ou e-mail" value="${esc(c ? (u ? userTxt(u) : c) : "")}" ${opt.attrs || ""}></label>
+    <datalist id="osxUsers">${list.map(u => `<option value="${esc(userTxt(u))}">`).join("")}</datalist>`;
+}
+// aceita "Nome <email>", o e-mail ou o nome exato; só colaboradores ativos
+function parseResp(v) {
+  const t = String(v || "").trim(); if (!t) return { email: "" };
+  const m = /<([^>]+)>/.exec(t), e = lc(m ? m[1] : t), list = activeUsers();
+  const u = list.find(x => x.email === e) || list.find(x => lc(x.name) === lc(t));
+  return u ? { email: u.email, name: u.name || u.email } : { error: `"${t}" não é um colaborador ativo. Escolha da lista (cadastre em Controle de Usuários).` };
+}
 async function refreshAssignees() {
   if (!isEd() || !navigator.onLine) return;
   try { const r = await W.api("listAssignees"); localStorage.setItem("osx-assignees", JSON.stringify(r.users || [])); } catch (_) { }
@@ -359,12 +416,18 @@ function osSection(o) {
   const sitCount = s => L.filter(a => a.situacao === s).length;
   const g = (k, l, type = "text") => `<label class="f">${l}<input class="in" type="${type}" value="${esc(o[k] ?? "")}" data-c="g" data-coll="sos" data-id="${esc(o.id)}" data-k="${k}" ${ed ? "" : "disabled"}></label>`;
   const relDoc = o.relatorioFinal && byId("docs", o.relatorioFinal.docId);
-  return `<section class="sec osx-ossec"><h2>Execução: campo, galpão e Munck<span class="sp"></span>${sitPill(flow)}</h2>
+  const resp = osResp(o);
+  return `<section class="sec osx-ossec"><h2>Execução: campo, galpão e Munck<span class="sp"></span>${o.rascunho ? `<span class="osx-sit osx-correcao">Rascunho</span>` : sitPill(flow)}</h2>
+   <div class="osx-respbox ${resp ? "" : "osx-warnbox"}">
+    <div><span class="muted">Responsável pela O.S.</span><b>${resp ? esc(nameOf(o.responsavel)) : "Sem responsável"}</b>${o.rascunho ? `<small class="osx-warn">Rascunho: os colaboradores ainda não veem esta O.S.</small>` : o.liberadaEm ? `<small class="muted">Liberada para execução em ${fmtDT(o.liberadaEm)}</small>` : !resp ? `<small class="osx-warn">O.S. antiga sem responsável: defina para manter o controle.</small>` : ""}</div>
+    ${ed && !fin ? `<div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm" data-a="osxResp" data-id="${esc(o.id)}">${resp ? "Transferir responsabilidade" : "Definir responsável"}</button>${o.rascunho ? `<button class="btn sm primary" data-a="osxRelease" data-id="${esc(o.id)}">Liberar para execução</button>` : ""}</div>` : ""}
+   </div>
    <div class="formgrid">
     <label class="f">Tipo de atendimento<select class="in" data-c="g" data-coll="sos" data-id="${esc(o.id)}" data-k="modalidade" ${ed ? "" : "disabled"}>${opts(MODAL, mod)}</select></label>
     ${mod === "galpao" ? `<label class="f row" style="gap:6px;align-items:center"><input type="checkbox" data-c="osxInterna" data-id="${esc(o.id)}" ${o.interna ? "checked" : ""} ${ed ? "" : "disabled"}> O.S. interna (sem cliente)</label>${g("equipamentoTxt", "Equipamento atendido")}${g("setor", "Setor")}${g("projetoInterno", "Projeto")}` : ""}
     ${g("contato", "Contato no local")}${g("contatoTelefone", "Telefone / WhatsApp do contato", "tel")}
     <label class="f s4">Serviços previstos (escopo)<textarea class="in" rows="3" data-c="g" data-coll="sos" data-id="${esc(o.id)}" data-k="escopo" ${ed ? "" : "disabled"}>${esc(o.escopo || "")}</textarea></label>
+    ${mod === "munck" ? `<label class="f s4 row" style="gap:6px;align-items:center"><input type="checkbox" data-c="osxRelMunck" data-id="${esc(o.id)}" ${o.relMunck !== false ? "checked" : ""} ${ed && !fin ? "" : "disabled"}> Mostrar ao cliente, no relatório, os dados de deslocamento e operação do Munck</label>` : ""}
    </div>
    <h3 style="margin-top:12px">Atividades e responsáveis</h3>
    ${L.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>Atividade</th><th>Responsável</th><th>Prazo</th><th>Situação</th><th class="num">Horas</th><th class="num">Despesas</th><th>Fotos</th><th>Assinatura</th></tr></thead><tbody>
@@ -388,80 +451,168 @@ function osSection(o) {
 
 /* ================= Ações ================= */
 function execModal(a, rid) {
-  const x = (a.execucoes || []).find(r => r.id === rid) || {};
-  formModal("exec:" + a.id + ":" + (rid || "novo"), { title: rid ? "Editar registro de execução" : "Registrar execução", ok: "Salvar", restore: !rid,
-    body: `<div class="grid3">${fIn("data", "Data", x.data || todayISO(), "date")}<label class="f">Início<div class="row" style="flex-wrap:nowrap"><input class="in" name="inicio" type="time" value="${esc(x.inicio || "")}"><button type="button" class="btn sm ghost" data-a="osxNowField" data-f="inicio">Agora</button></div></label><label class="f">Término<div class="row" style="flex-wrap:nowrap"><input class="in" name="fim" type="time" value="${esc(x.fim || "")}"><button type="button" class="btn sm ghost" data-a="osxNowField" data-f="fim">Agora</button></div></label></div>
-      ${fTa("descricao", "Serviço executado", x.descricao || "", 4)}${fTa("ocorrencias", "Ocorrências", x.ocorrencias || "", 2)}${fTa("pendencias", "Pendências", x.pendencias || "", 2)}${fTa("proximos", "Próximos passos", x.proximos || "", 2)}
-      <div class="muted">Duração calculada automaticamente. Fotos: use "Adicionar fotos" depois de salvar.</div>`,
+  const x = (a.execucoes || []).find(r => r.id === rid) || {}, key = "exec:" + a.id + ":" + (rid || "novo");
+  const now = f => `<button type="button" class="btn sm ghost" data-a="osxNowField" data-f="${f}">Agora</button>`;
+  const prevs = [["", "Atividade (geral)"], ...(a.tipo === "extra" ? [] : live(S.osAtv).filter(z => z.osId === a.osId && z.tipo === "extra" && z.paiId === a.id && (isMgr() || isOwner(z))).map(z => [z.id, "Extra: " + z.titulo]))];
+  formModal(key, { title: rid ? "Editar registro de execução" : "Registrar execução", ok: "Salvar", restore: !rid,
+    body: `<div class="osx-g2"><label class="f">Data de início<input class="in" name="data" type="date" value="${esc(x.data || todayISO())}"></label><label class="f">Hora de início<div class="osx-inl"><input class="in" name="inicio" type="time" value="${esc(x.inicio || "")}">${now("inicio")}</div></label>
+      <label class="f">Data de término<input class="in" name="dataFim" type="date" value="${esc(x.dataFim || x.data || "")}"></label><label class="f">Hora de término<div class="osx-inl"><input class="in" name="fim" type="time" value="${esc(x.fim || "")}">${now("fim")}</div></label></div>
+      <div id="osxDur" class="osx-dur muted"></div>
+      ${fTa("descricao", "Serviço executado", x.descricao || "", 4)}${fTa("ocorrencias", "Ocorrências", x.ocorrencias || "", 2)}${fTa("pendencias", "Pendências", x.pendencias || "", 2)}${fTa("orientacoes", "Orientações ao cliente ou à equipe", x.orientacoes || "", 2)}${fTa("proximos", "Próximos passos", x.proximos || "", 2)}
+      <div class="muted">Se o atendimento terminou depois da meia-noite, informe a data de término do dia seguinte (o app sugere sozinho quando a hora de término é menor que a de início).</div>`,
     onSubmit: f => {
       if (!f.data || !f.inicio) { toast("Informe a data e a hora de início."); return false; }
-      if (f.fim && durMin(f.inicio, f.fim) <= 0) { toast("A hora de término precisa ser depois da hora de início."); return false; }
+      if (!f.dataFim || f.dataFim < f.data) f.dataFim = f.data;
+      if (f.fim && f.dataFim === f.data && f.fim <= f.inicio) f.dataFim = addDay(f.data);
+      const row0 = { data: f.data, inicio: f.inicio, dataFim: f.dataFim, fim: f.fim };
+      const d = f.fim ? durExec(row0) : null;
+      if (f.fim && !(d > 0)) { toast("O término precisa ser depois do início."); return false; }
+      if (d > 24 * 60) { toast("Mais de 24 horas num único registro: divida em um registro por dia."); return false; }
       if (!f.descricao.trim()) { toast("Descreva o serviço executado."); return false; }
-      const r = putAtv(a.id, n => { const row = { id: rid || uid(), data: f.data, inicio: f.inicio, fim: f.fim, descricao: f.descricao.trim(), ocorrencias: f.ocorrencias.trim(), pendencias: f.pendencias.trim(), proximos: f.proximos.trim(), por: me() };
+      const r = putAtv(a.id, n => { const row = { id: rid || uid(), ...row0, dataFim: f.fim ? f.dataFim : "", descricao: f.descricao.trim(), ocorrencias: f.ocorrencias.trim(), pendencias: f.pendencias.trim(), orientacoes: f.orientacoes.trim(), proximos: f.proximos.trim(), por: x.por || me() };
         n.execucoes = rid ? (n.execucoes || []).map(e => e.id === rid ? { ...e, ...row } : e) : [...(n.execucoes || []), row]; if (n.situacao === "afazer") n.situacao = "execucao"; });
-      if (!r) return false; dropDraft("exec:" + a.id + ":" + (rid || "novo")); toast("Execução registrada.");
+      if (!r) return false; dropDraft(key); toast(d != null && f.dataFim !== f.data ? `Execução registrada (${fmtDur(d)}, terminando em ${fmt(f.dataFim)}).` : "Execução registrada.");
     } });
+  const form = document.getElementById("mform"); if (!form) return;
+  const upd = () => { const E = form.elements, out = document.getElementById("osxDur"); if (!out) return;
+    let df = E.dataFim.value || E.data.value; if (E.fim.value && E.inicio.value && df === E.data.value && E.fim.value <= E.inicio.value) { df = addDay(E.data.value); E.dataFim.value = df; }
+    const d = durExec({ data: E.data.value, inicio: E.inicio.value, dataFim: df, fim: E.fim.value });
+    out.textContent = d == null ? "" : d > 0 ? `Duração: ${fmtDur(d)}${df !== E.data.value ? " (termina em " + fmt(df) + ")" : ""}` : "O término está antes do início."; };
+  form.addEventListener("input", upd); form.addEventListener("change", upd); upd();
 }
-function photoModal(a, link, rid, replaceId) {
-  const execs = (a.execucoes || []).map(x => ["exec:" + x.id, `Execução de ${fmt(x.data)} ${x.inicio || ""}`]), mats = (a.materiais || []).map(m => ["mat:" + m.id, `Material: ${m.item}`]);
-  const linkOpts = [...PHOTO_LINK.map(([k, l]) => [k, l]), ...execs, ...mats];
-  const def = rid ? (link === "levado" ? "mat:" + rid : "exec:" + rid) : (link || "geral");
-  modal({ title: replaceId ? "Substituir anexo" : "Adicionar fotos", ok: "Salvar fotos",
-    body: `<div class="row" style="gap:8px;flex-wrap:wrap"><label class="btn osx-pick">📷 Câmera<input type="file" accept="image/*" capture="environment" id="osxCam" hidden></label><label class="btn osx-pick">🖼️ Galeria / arquivo<input type="file" accept="image/*,application/pdf" ${replaceId ? "" : "multiple"} id="osxGal" hidden></label></div>
-      <div id="osxPrev" class="osx-photos" style="margin-top:8px"><div class="muted">Nenhuma foto escolhida.</div></div>
-      ${fIn("legenda", "Legenda", "")}<label class="f">Vínculo<select class="in" name="vinculo">${opts(linkOpts, def)}</select></label>`,
+/* ---------------- seletor de anexos: câmera, galeria, arquivo e Google Drive ---------------- */
+const touchDev = () => matchMedia("(pointer:coarse)").matches || navigator.maxTouchPoints > 0;
+const maxMb = () => num(window.BETELMIX_WEB_CONFIG?.maxUploadMb) || 20;
+function pickerHTML(kind, multiple) {
+  const acc = kind === "doc" ? "image/*,application/pdf" : "image/*", mul = multiple ? "multiple" : "";
+  const b = (ico, txt, attrs) => `<label class="btn osx-pickbtn">${ico}<span>${txt}</span><input type="file" data-pick ${attrs} hidden></label>`;
+  return `<div class="osx-pick-grid">${touchDev() ? b("📷", "Tirar foto", `accept="image/*" capture="environment"`) + b("🖼️", "Escolher da galeria", `accept="image/*" ${mul}`) : ""}${b("📁", touchDev() ? "Selecionar arquivo" : "Selecionar arquivo (pastas do Windows)", `accept="${acc}" ${mul}`)}${b("☁️", "Selecionar do Google Drive", `accept="${acc}" ${mul}`)}</div>
+   <div class="muted osx-pickhint">${kind === "doc" ? "Aceita foto ou PDF. " : "Aceita imagens. "}Google Drive: no celular ou tablet, escolha "Drive" no seletor que abrir; no Windows, use a pasta do Google Drive para computador. A seleção direta dentro do ERP não está ativada (depende da autorização da API Google Picker).</div>`;
+}
+// liga os botões do seletor: valida tipo e tamanho, evita o mesmo arquivo duas vezes; cancelar a seleção não apaga nada
+function bindPicker(root, kind, onFiles) {
+  root.querySelectorAll("input[data-pick]").forEach(inp => inp.addEventListener("change", e => {
+    const fs = [...(e.target.files || [])]; e.target.value = ""; if (!fs.length) return;
+    const ok = [], bad = [];
+    for (const f of fs) {
+      const isImg = /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name), isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+      if (!(isImg || (kind === "doc" && isPdf))) { bad.push(`${f.name}: tipo não aceito`); continue; }
+      if (f.size > maxMb() * 1048576 && !isImg) { bad.push(`${f.name}: maior que ${maxMb()} MB`); continue; }
+      ok.push(f);
+    }
+    if (bad.length) toast(bad.join("; "));
+    if (ok.length) onFiles(ok);
+  }));
+}
+const fileKey = f => `${f.name}|${f.size}|${f.lastModified || 0}`;
+// fotos escolhidas ficam guardadas no aparelho até serem salvas: se o celular recarregar a página ao abrir a câmera, dá para recuperar
+const stageKey = id => "osx-stage:" + id;
+async function stageSave(atvId, st) { try { await W.IDB.set(stageKey(atvId), { ...st, files: st.files.map(f => ({ name: f.name, type: f.type, lastModified: f.lastModified || 0, blob: f, legenda: f._legenda || "" })), at: nowISO() }); W._osxStaged = W._osxStaged || new Set(); W._osxStaged.add(atvId); } catch (_) { } }
+async function stageDrop(atvId) { try { await W.IDB.del(stageKey(atvId)); W._osxStaged?.delete(atvId); } catch (_) { } }
+async function stageLoad(atvId) { const st = await W.IDB.get(stageKey(atvId)).catch(() => null); if (!st) return null; st.files = (st.files || []).map(x => { const f = new File([x.blob], x.name, { type: x.type, lastModified: x.lastModified }); f._legenda = x.legenda || ""; return f; }); return st; }
+async function refreshStaged() { try { const k = await W.IDB.keys("osx-stage:"); W._osxStaged = new Set(k.map(x => String(x).slice(10))); } catch (_) { W._osxStaged = new Set(); } }
+
+function linkOptions(a) {
+  const o = osOf(a), base = [["geral", "Atendimento (geral)"], ["antes", "Antes do serviço"], ["depois", "Depois do serviço"]];
+  if (o?.modalidade === "munck") base.push(["painel_saida", "Munck: painel na saída (odômetro)"], ["painel_retorno", "Munck: painel no retorno (odômetro)"], ["munck_operacao", "Munck: operação no local"]);
+  return [...base, ...(a.execucoes || []).map(x => ["exec:" + x.id, `Execução de ${execPeriod(x)}`]), ...(a.materiais || []).flatMap(m => [["levado:" + m.id, `Material levado: ${m.item}`], ["trazido:" + m.id, `Material trazido/devolvido: ${m.item}`]])];
+}
+function photoModal(a, link, rid, replaceId, restored) {
+  const def = rid ? `${link === "trazido" ? "trazido" : link === "exec" ? "exec" : "levado"}:${rid}` : (link || "geral");
+  W._osxFiles = restored?.files || [];
+  const meta0 = restored?.meta || { link: def, replaceId: replaceId || "" };
+  modal({ title: replaceId || meta0.replaceId ? "Substituir anexo" : "Adicionar anexo", ok: "Salvar anexos",
+    body: `${pickerHTML("foto", !(replaceId || meta0.replaceId))}
+      <div id="osxPrev" class="osx-photos" style="margin-top:8px"></div>
+      <label class="f">Vincular a<select class="in" name="vinculo">${opts(linkOptions(a), meta0.link || def)}</select></label>
+      <div class="muted">Os anexos ficam salvos neste aparelho e são enviados em segundo plano; sem internet, vão quando a conexão voltar.</div>`,
     onSubmit: f => {
       const files = W._osxFiles || []; if (!files.length) { toast("Escolha ao menos uma foto."); return false; }
-      const [tipo, id] = String(f.vinculo || "geral").split(":");
-      const meta = tipo === "exec" ? { tipo: "execucao", id } : tipo === "mat" ? { tipo: link === "trazido" ? "trazido" : "material", id } : { tipo, id: "" };
+      const [tp, id] = String(f.vinculo || "geral").split(":");
+      const meta = tp === "exec" ? { tipo: "execucao", id } : tp === "levado" ? { tipo: "levado", id } : tp === "trazido" ? { tipo: "trazido", id } : { tipo: tp, id: "" };
+      files.forEach((x, i) => { const v = document.querySelector(`#mform [name="leg_${i}"]`)?.value; if (v != null) x._legenda = v.trim(); });
       W._osxFiles = [];
-      addFiles(a.id, files, { ...meta, legenda: f.legenda.trim(), substitui: replaceId || "" }).then(done => { if (done.length) toast(`${done.length} foto(s) salva(s) neste aparelho. O envio ao servidor acontece em segundo plano.`); });
+      (async () => { let n = 0; for (const x of files) { const done = await addFiles(a.id, [x], { ...meta, legenda: x._legenda || "", substitui: replaceId || meta0.replaceId || "" }); n += done.length; }
+        await stageDrop(a.id); if (n) toast(`${n} anexo(s) salvo(s). O envio ao servidor acontece em segundo plano.`); render(); })();
     } });
-  W._osxFiles = [];
-  const prev = () => { const box = document.getElementById("osxPrev"); if (!box) return; const fs = W._osxFiles; box.innerHTML = fs.length ? fs.map((f, i) => `<figure class="osx-ph">${/^image\//.test(f.type) ? `<img src="${URL.createObjectURL(f)}" alt="prévia">` : `<div class="osx-file">📄 ${esc(f.name)}</div>`}<figcaption>${esc(f.name)} · ${(f.size / 1048576).toFixed(1)} MB</figcaption><button type="button" class="btn sm ghost" data-a="osxDropFile" data-v="${i}">Remover</button></figure>`).join("") : `<div class="muted">Nenhuma foto escolhida.</div>`; };
-  W._osxPrev = prev;
-  ["osxCam", "osxGal"].forEach(id => document.getElementById(id)?.addEventListener("change", e => { W._osxFiles = replaceId ? [...e.target.files].slice(0, 1) : [...W._osxFiles, ...e.target.files]; e.target.value = ""; prev(); }));
+  const form = document.getElementById("mform"); if (!form) return;
+  const save = () => stageSave(a.id, { meta: { link: form.elements.vinculo?.value || def, replaceId: replaceId || meta0.replaceId || "" }, files: W._osxFiles });
+  const prev = () => { const box = document.getElementById("osxPrev"); if (!box) return; const fs = W._osxFiles;
+    box.innerHTML = fs.length ? fs.map((x, i) => `<figure class="osx-ph">${/^image\//.test(x.type) ? `<img src="${URL.createObjectURL(x)}" alt="prévia">` : `<div class="osx-file">📄 ${esc(x.name)}</div>`}<figcaption>${esc(x.name)} · ${(x.size / 1048576).toFixed(1)} MB</figcaption><input class="in" name="leg_${i}" placeholder="Legenda" value="${esc(x._legenda || "")}"><button type="button" class="btn sm ghost" data-a="osxDropFile" data-v="${i}">Remover</button></figure>`).join("") : `<div class="muted">Nenhum arquivo escolhido.</div>`;
+    box.querySelectorAll("input[name^=leg_]").forEach((inp, i) => inp.addEventListener("input", () => { if (W._osxFiles[i]) W._osxFiles[i]._legenda = inp.value; save(); })); };
+  W._osxPrev = () => { prev(); save(); };
+  bindPicker(form, "foto", fs => { const have = new Set(W._osxFiles.map(fileKey)); const single = !!(replaceId || meta0.replaceId); W._osxFiles = single ? fs.slice(0, 1) : [...W._osxFiles, ...fs.filter(x => !have.has(fileKey(x)))]; prev(); save(); });
+  form.elements.vinculo?.addEventListener("change", save);
+  form.querySelector('[data-a="closeModal"]:not(.mback)')?.addEventListener("click", () => { if (!W._osxFiles.length) stageDrop(a.id); });
+  prev();
 }
+
+/* ---------------- materiais: categoria, item do estoque, retirada, aplicação e devolução ---------------- */
+const CONTROLE = [["aplicada", "Peça aplicada"], ["consumivel", "Insumo consumível"], ["retornavel", "Ferramenta ou equipamento retornável"]];
+const catsAll = () => live(S.itemCats || []);
+const catsTop = (all) => catsAll().filter(c => !c.paiId && (all || c.ativo !== false)).sort((a, b) => (a.ordem || 0) - (b.ordem || 0) || a.nome.localeCompare(b.nome, "pt-BR"));
+const subsOf = (id, all) => catsAll().filter(c => c.paiId === id && (all || c.ativo !== false)).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+const catName = id => byId("itemCats", id)?.nome || "";
+function itemMatches(i, cat, sub) { if (cat === "__sem") return !i.catId; if (cat && i.catId !== cat) return false; if (sub && i.subcatId !== sub) return false; return true; }
 function matModal(a, rid) {
-  const m = (a.materiais || []).find(x => x.id === rid) || {};
-  const stock = (typeof stockItemOpts === "function" ? stockItemOpts() : []);
-  const items = live(S.items).map(i => i.nome).filter(Boolean);
-  formModal("mat:" + a.id + ":" + (rid || "novo"), { title: rid ? "Editar material" : "Adicionar material ou insumo", ok: "Salvar", restore: !rid,
-    body: `<label class="f">Item<input class="in" name="itemNome" list="osxItems" value="${esc(m.item || "")}" autocomplete="off"></label><datalist id="osxItems">${items.map(n => `<option value="${esc(n)}">`).join("")}</datalist>
-      <div class="grid2">${fIn("unidade", "Unidade", m.unidade || "un")}${fIn("data", "Data", m.data || todayISO(), "date")}</div>
-      <div class="grid2">${fSel("origem", "Origem / destino", MAT_ORIG, m.origem || "betelmix")}${fSel("natureza", "Tipo", MAT_NAT, m.natureza || "consumivel")}</div>
-      ${stock.length && isEd() ? fSel("itemId", "Item do estoque (baixa na finalização)", stock, m.itemId || "", "Não controlar no estoque") : ""}
-      <div class="grid3">${fIn("qtdSaida", "Levado / recebido", m.qtdSaida ?? "", "number", 'min="0" step="any" inputmode="decimal"')}${fIn("qtdConsumida", "Aplicado / instalado", m.qtdConsumida ?? "", "number", 'min="0" step="any" inputmode="decimal"')}${fIn("qtdDevolvida", "Devolvido / trazido", m.qtdDevolvida ?? "", "number", 'min="0" step="any" inputmode="decimal"')}</div>
+  const m = (a.materiais || []).find(x => x.id === rid) || {}, key = "mat:" + a.id + ":" + (rid || "novo");
+  const cur = m.itemId && byId("items", m.itemId);
+  formModal(key, { title: rid ? "Editar material" : "Adicionar material ou insumo", ok: "Salvar", restore: !rid,
+    body: `<div class="osx-g2"><label class="f">Categoria<select class="in" name="fCat" id="osxMatCat">${opts(catsTop().map(c => [c.id, c.nome]), cur?.catId || "", "Todas as categorias")}</select></label><label class="f">Subcategoria<select class="in" name="fSub" id="osxMatSub"></select></label></div>
+      <label class="f">Item do estoque<select class="in" name="itemId" id="osxMatItem"></select></label>
+      <label class="f">Descrição do item<input class="in" name="itemNome" id="osxMatNome" value="${esc(m.item || "")}" autocomplete="off" placeholder="Preenchida ao escolher o item; ou digite se não for do estoque"></label>
+      <div class="osx-g2">${fIn("unidade", "Unidade", m.unidade || "un")}${fIn("data", "Data", m.data || todayISO(), "date")}</div>
+      <div class="osx-g2">${fSel("origem", "Procedência", MAT_ORIG, m.origem || "betelmix")}${fSel("natureza", "Controle", MAT_NAT, m.natureza || "consumivel")}</div>
+      <div class="osx-g3">${fIn("qtdSaida", "Retirado / levado", m.qtdSaida ?? "", "number", 'min="0" step="any" inputmode="decimal"')}${fIn("qtdConsumida", "Aplicado / consumido", m.qtdConsumida ?? "", "number", 'min="0" step="any" inputmode="decimal"')}${fIn("qtdDevolvida", "Devolvido", m.qtdDevolvida ?? "", "number", 'min="0" step="any" inputmode="decimal"')}</div>
+      <label class="f">Destino do que sobrar<select class="in" name="destino">${opts([["estoque", "Devolver ao estoque BetelMIX"], ["cliente", "Fica com o cliente"], ["descarte", "Descarte / sucata"]], m.destino || (m.origem === "cliente" ? "cliente" : "estoque"))}</select></label>
       ${fIn("obs", "Observação", m.obs || "")}
-      <div class="muted">Ferramentas e equipamentos retornáveis não são consumidos: informe o que saiu e o que voltou. Fotos do material levado e trazido: botão "Foto" na lista.</div>`,
+      <div id="osxMatSaldo" class="osx-dur muted"></div>
+      <div class="muted">Ferramenta retornável não é consumida: informe o que saiu e o que voltou. Fotos do material levado e trazido: botão "Foto" na lista.</div>`,
     onSubmit: f => {
-      if (!f.itemNome.trim()) { toast("Informe o item."); return false; }
+      const it = f.itemId && byId("items", f.itemId);
+      const nome = (f.itemNome || "").trim() || (it ? `${it.codigo || ""} ${it.nome}`.trim() : "");
+      if (!nome) { toast("Escolha o item do estoque ou descreva o material."); return false; }
       const q = k => f[k] === "" ? "" : num(f[k]);
       if (f.natureza === "retornavel" && num(f.qtdConsumida) > 0) { toast("Ferramenta ou equipamento retornável não é consumido. Deixe \"Aplicado\" em branco."); return false; }
       if ([f.qtdSaida, f.qtdConsumida, f.qtdDevolvida].some(v => v !== "" && num(v) < 0)) { toast("Quantidades não podem ser negativas."); return false; }
-      if (f.qtdSaida !== "" && num(f.qtdConsumida) + num(f.qtdDevolvida) > num(f.qtdSaida) + 1e-9) { toast("Aplicado + devolvido passa do que foi levado. Confira as quantidades."); return false; }
-      const r = putAtv(a.id, n => { const row = { id: rid || uid(), item: f.itemNome.trim(), unidade: f.unidade.trim(), data: f.data, origem: f.origem, natureza: f.natureza, itemId: f.itemId !== undefined ? f.itemId : (m.itemId || ""), qtdSaida: q("qtdSaida"), qtdConsumida: f.natureza === "retornavel" ? "" : q("qtdConsumida"), qtdDevolvida: q("qtdDevolvida"), obs: f.obs.trim(), responsavel: m.responsavel || me() };
+      if (f.qtdSaida !== "" && num(f.qtdConsumida) + num(f.qtdDevolvida) > num(f.qtdSaida) + 1e-9) { toast("Aplicado + devolvido passa do que foi retirado. Confira as quantidades."); return false; }
+      if (f.qtdSaida === "" && num(f.qtdDevolvida) > 0) { toast("Informe quanto foi retirado antes de registrar a devolução."); return false; }
+      const r = putAtv(a.id, n => { const row = { id: rid || uid(), item: nome, itemId: f.itemId || "", unidade: (f.unidade || "").trim() || it?.unidade || "", data: f.data, origem: f.origem, natureza: f.natureza, qtdSaida: q("qtdSaida"), qtdConsumida: f.natureza === "retornavel" ? "" : q("qtdConsumida"), qtdDevolvida: q("qtdDevolvida"), destino: f.destino, obs: f.obs.trim(), responsavel: m.responsavel || lc(a.responsavel) || me(), lancadoPor: m.lancadoPor || me() };
         n.materiais = rid ? (n.materiais || []).map(x => x.id === rid ? { ...x, ...row } : x) : [...(n.materiais || []), row]; if (n.situacao === "afazer") n.situacao = "execucao"; });
-      if (!r) return false; dropDraft("mat:" + a.id + ":" + (rid || "novo")); toast("Material salvo.");
+      if (!r) return false; dropDraft(key); toast("Material salvo." + (f.itemId && f.origem === "betelmix" ? " A retirada e a devolução entram no estoque quando a gestão lançar (ou ao finalizar a O.S.)." : ""));
     } });
+  const form = document.getElementById("mform"); if (!form) return;
+  const E = form.elements, selCat = E.fCat, selSub = E.fSub, selIt = E.itemId;
+  const fillSub = () => { const v = selSub.value; selSub.innerHTML = opts(subsOf(selCat.value).map(c => [c.id, c.nome]), v, selCat.value ? "Todas as subcategorias" : "—"); };
+  const fillItems = () => { const keep = selIt.value || m.itemId || ""; const L = live(S.items).filter(i => i.controlaEstoque && itemMatches(i, selCat.value, selSub.value)).sort((x, y) => (x.codigo || "").localeCompare(y.codigo || ""));
+    if (keep && !L.some(i => i.id === keep) && byId("items", keep)) L.unshift(byId("items", keep));
+    selIt.innerHTML = opts(L.map(i => [i.id, `${i.codigo || ""} ${i.nome}${i.unidade ? " (" + i.unidade + ")" : ""}`.trim()]), keep, L.length ? "Material fora do estoque (digitar abaixo)" : "Nenhum item nesta categoria"); };
+  const saldo = () => { const out = document.getElementById("osxMatSaldo"); if (!out) return; const ret = E.natureza.value === "retornavel"; const p = r2(num(E.qtdSaida.value) - (ret ? 0 : num(E.qtdConsumida.value)) - num(E.qtdDevolvida.value));
+    out.textContent = E.qtdSaida.value === "" ? "" : p > 0 ? `Ainda em poder do colaborador / vinculado à O.S.: ${fmtQ(p)} ${E.unidade.value}` : p < 0 ? "Aplicado + devolvido passa do retirado." : "Tudo aplicado ou devolvido."; };
+  selCat.addEventListener("change", () => { selSub.value = ""; fillSub(); fillItems(); });
+  selSub.addEventListener("change", fillItems);
+  selIt.addEventListener("change", () => { const it = byId("items", selIt.value); if (it) { E.itemNome.value = `${it.codigo || ""} ${it.nome}`.trim(); if (it.unidade) E.unidade.value = it.unidade; if (it.controle) E.natureza.value = it.controle === "retornavel" ? "retornavel" : "consumivel"; } saldo(); });
+  form.addEventListener("input", saldo); fillSub(); if (cur?.subcatId) selSub.value = cur.subcatId; fillItems(); saldo();
 }
 function despModal(a, rid) {
-  const d = (a.despesas || []).find(x => x.id === rid) || {};
-  formModal("desp:" + a.id + ":" + (rid || "novo"), { title: rid ? "Editar despesa" : "Adicionar despesa", ok: "Salvar", restore: !rid,
-    body: `<div class="grid2">${fSel("categoria", "Categoria", DESP_CAT, d.categoria || "combustivel")}${fIn("data", "Data", d.data || todayISO(), "date")}</div>
-      <div class="grid2">${fIn("valor", "Valor (R$)", d.valor ?? "", "number", 'min="0" step="0.01" inputmode="decimal"')}${fIn("descricao", "Descrição", d.descricao || "")}</div>
-      <label class="f">Comprovante (foto ou PDF da nota/recibo)<input class="in" type="file" name="__f" id="osxComp" accept="image/*,application/pdf" capture="environment"></label>
+  const d = (a.despesas || []).find(x => x.id === rid) || {}, key = "desp:" + a.id + ":" + (rid || "novo");
+  W._osxComp = null;
+  formModal(key, { title: rid ? "Editar despesa" : "Adicionar despesa", ok: "Salvar", restore: !rid,
+    body: `<div class="osx-g2">${fSel("categoria", "Categoria", DESP_CAT, d.categoria || "combustivel")}${fIn("data", "Data", d.data || todayISO(), "date")}</div>
+      <div class="osx-g2">${fIn("valor", "Valor (R$)", d.valor ?? "", "number", 'min="0" step="0.01" inputmode="decimal"')}${fIn("descricao", "Descrição", d.descricao || "")}</div>
+      <div class="f"><span>Comprovante (foto ou PDF da nota ou recibo)</span>${pickerHTML("doc", false)}</div>
       <div id="osxCompPrev" class="muted">${rid ? "Para trocar o comprovante, escolha um novo arquivo: o anterior fica no histórico." : ""}</div>`,
     onSubmit: f => {
       if (!(num(f.valor) > 0)) { toast("Informe o valor da despesa."); return false; }
-      const file = document.getElementById("osxComp")?.files?.[0], id = rid || uid();
+      const file = W._osxComp, id = rid || uid();
       const r = putAtv(a.id, n => { const row = { id, categoria: f.categoria, data: f.data, valor: r2(num(f.valor)), descricao: f.descricao.trim(), responsavel: d.responsavel || me() };
         n.despesas = rid ? (n.despesas || []).map(x => x.id === rid ? { ...x, ...row } : x) : [...(n.despesas || []), row]; if (n.situacao === "afazer") n.situacao = "execucao"; });
-      if (!r) return false; dropDraft("desp:" + a.id + ":" + (rid || "novo"));
-      if (file) { const old = docsOf(a.id, x => x.vinculo?.tipo === "despesa" && x.vinculo.id === id)[0]; addFiles(a.id, [file], { tipo: "despesa", id, legenda: `Comprovante: ${label(DESP_CAT, f.categoria)} ${brl(f.valor)}`, substitui: old?.id || "" }).then(x => x.length && toast("Comprovante salvo. O envio acontece em segundo plano.")); }
+      if (!r) return false; dropDraft(key); W._osxComp = null;
+      if (file) { const old = docsOf(a.id, x => x.vinculo?.tipo === "despesa" && x.vinculo.id === id)[0]; addFiles(a.id, [file], { tipo: "despesa", id, legenda: `Comprovante: ${label(DESP_CAT, f.categoria)} ${brl(f.valor)}`, substitui: old?.id || "" }).then(x => { if (x.length) { toast("Comprovante salvo. O envio acontece em segundo plano."); render(); } }); }
       else toast(rid ? "Despesa atualizada." : "Despesa registrada. Lembre de anexar o comprovante.");
     } });
-  setTimeout(() => document.getElementById("osxComp")?.addEventListener("change", e => { const f = e.target.files?.[0], b = document.getElementById("osxCompPrev"); if (b) b.innerHTML = f ? (/^image\//.test(f.type) ? `<img src="${URL.createObjectURL(f)}" alt="comprovante" style="max-width:160px;border-radius:6px">` : `📄 ${esc(f.name)}`) : ""; }), 30);
+  const form = document.getElementById("mform"); if (!form) return;
+  bindPicker(form, "doc", fs => { const f = fs[0]; W._osxComp = f; const b = document.getElementById("osxCompPrev"); if (b) b.innerHTML = /^image\//.test(f.type) ? `<img src="${URL.createObjectURL(f)}" alt="comprovante" style="max-width:180px;border-radius:6px"> ${esc(f.name)}` : `📄 ${esc(f.name)} (${(f.size / 1048576).toFixed(1)} MB)`; });
 }
 function extraModal(a, editId) {
   const x = editId ? byId("osAtv", editId) : {};
@@ -475,47 +626,72 @@ function extraModal(a, editId) {
       const n = { id: uid(), osId: a.osId, paiId: a.id, tipo: "extra", titulo: f.titulo.trim(), descricao: f.descricao.trim(), motivo: f.motivo.trim(), solicitadoPor: f.solicitadoPor.trim(), responsavel: resp, responsavelNome: nameOf(resp), prazo: a.prazo || "", situacao: "execucao", execucoes: [], materiais: [], despesas: [], createdAt: nowISO(), criadoPor: me() };
       const msg = W.clientCheck("osAtv", null, n); if (msg) { toast(msg); return false; }
       Store.put("osAtv", n); dropDraft("extra:" + a.id); toast("Serviço extra criado. Registre tempo, fotos, materiais e despesas dele.");
-      setTimeout(() => setView("atv", n.id), 30);
+      setTimeout(() => openAtv(n.id), 30);
     } });
 }
-function signModal(a) {
+/* ---------------- tela exclusiva de assinatura (dedo ou caneta stylus) ---------------- */
+function signScreen(a) {
   const o = osOf(a);
   const elig = atvsOf(a.osId).filter(x => x.situacao !== "finalizada" && (isEd() || isOwner(x)) && !(x.tipo === "extra" && x.revisao?.decisao === "recusado"));
   const pre = new Set([a.id, ...elig.filter(x => x.paiId === a.id || x.id === a.paiId).map(x => x.id)]);
   const prev = sigsOf(a.osId).filter(s => (s.escopo || []).includes(a.id)).pop();
-  modal({ title: "Assinatura do cliente", ok: "Confirmar assinatura",
-    body: `<div class="muted">Mostre ao cliente o resumo abaixo para conferência. A assinatura fica ligada a esta versão do resumo: se algo for alterado depois, o app pede nova assinatura.</div>
-      ${elig.length > 1 ? `<div class="osx-scope">${elig.map(x => `<label class="row" style="gap:6px"><input type="checkbox" class="osxScope" value="${esc(x.id)}" ${pre.has(x.id) ? "checked" : ""}> ${esc(x.titulo)}${x.tipo === "extra" ? " (extra)" : ""}</label>`).join("")}</div>` : ""}
-      <pre class="osx-resumo" id="osxResumo"></pre>
-      <div class="grid2">${fIn("nome", "Nome do cliente ou representante", o?.contato || "", "text", 'autocomplete="name"')}${fIn("documento", "Documento / cargo (opcional)", "")}</div>
-      <div class="osx-padwrap"><canvas id="osxPad" class="osx-pad" aria-label="Área para assinar com o dedo"></canvas><button type="button" class="btn sm ghost" data-a="osxPadClear">Limpar</button></div>
-      <div class="muted">Assine com o dedo ou o mouse dentro do quadro. Data e hora são registradas ao confirmar.</div>`,
-    onSubmit: f => {
-      const ids = [...document.querySelectorAll(".osxScope:checked")].map(i => i.value); if (!ids.length && elig.length > 1) { toast("Marque ao menos uma atividade."); return false; }
-      const escopo = ids.length ? ids : [a.id];
-      if (!f.nome.trim()) { toast("Informe o nome de quem assina."); return false; }
-      const pad = document.getElementById("osxPad"); if (!pad?._drawn) { toast("Peça para o cliente assinar no quadro."); return false; }
-      const resumo = resumoTexto(a.osId, escopo);
-      const out = document.createElement("canvas"), sc = Math.min(1, 700 / pad.width); out.width = Math.round(pad.width * sc); out.height = Math.round(pad.height * sc);
-      const cx = out.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, out.width, out.height); cx.drawImage(pad, 0, 0, out.width, out.height);
-      const rec = { id: uid(), osId: a.osId, escopo, tipo: o?.modalidade === "munck" ? "aceite" : "ciencia", nome: f.nome.trim(), documento: f.documento.trim(), at: nowISO(), resumo, hash: cyrb(resumo), img: out.toDataURL("image/png"), coletadoPor: me(), substitui: prev?.id || "", geo: "" };
-      const msg = W.clientCheck("osAss", null, rec); if (msg) { toast(msg); return false; }
-      Store.put("osAss", rec); toast("Assinatura registrada.");
-    } });
-  const upd = () => { const ids = [...document.querySelectorAll(".osxScope:checked")].map(i => i.value); const el = document.getElementById("osxResumo"); if (el) el.textContent = resumoTexto(a.osId, ids.length ? ids : [a.id]); };
-  document.querySelectorAll(".osxScope").forEach(i => i.addEventListener("change", upd)); upd();
-  setupPad();
-}
-function setupPad() {
-  const c = document.getElementById("osxPad"); if (!c) return;
-  const r = c.getBoundingClientRect(), dpr = Math.max(1, window.devicePixelRatio || 1);
-  c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
-  const x = c.getContext("2d"); x.lineWidth = 2.4 * dpr; x.lineCap = "round"; x.lineJoin = "round"; x.strokeStyle = "#111";
-  let down = false, last = null;
-  const pos = e => { const b = c.getBoundingClientRect(); return [(e.clientX - b.left) * dpr, (e.clientY - b.top) * dpr]; };
-  c.addEventListener("pointerdown", e => { down = true; last = pos(e); c.setPointerCapture(e.pointerId); e.preventDefault(); });
-  c.addEventListener("pointermove", e => { if (!down) return; const p = pos(e); x.beginPath(); x.moveTo(last[0], last[1]); x.lineTo(p[0], p[1]); x.stroke(); last = p; c._drawn = true; e.preventDefault(); });
-  const up = () => { down = false; }; c.addEventListener("pointerup", up); c.addEventListener("pointercancel", up);
+  document.getElementById("osxSign")?.remove();
+  const el = document.createElement("div"); el.id = "osxSign"; el.className = "osx-signscreen"; el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-label", "Assinatura do cliente");
+  el.innerHTML = `<header class="osx-sign-h"><div><b>Assinatura do cliente</b><span>${esc(o?.numero || "")} · ${esc(clientName(o))}</span></div></header>
+   <div class="osx-sign-body">
+    <div class="osx-sign-info">
+     ${elig.length > 1 ? `<div class="osx-scope"><span class="muted">Serviços que o cliente está confirmando</span>${elig.map(x => `<label class="osx-chk"><input type="checkbox" class="osxScope" value="${esc(x.id)}" ${pre.has(x.id) ? "checked" : ""}> ${esc(x.titulo)}${x.tipo === "extra" ? " (extra)" : ""}</label>`).join("")}</div>` : ""}
+     <details class="osx-sign-sum" open><summary>Resumo do atendimento que será assinado</summary><pre class="osx-resumo" id="osxResumo"></pre></details>
+     <label class="f">Nome de quem está assinando<input class="in" id="osxSignName" autocomplete="name" enterkeyhint="done" placeholder="${esc(o?.contato ? "Ex.: " + o.contato : "Nome completo")}"></label>
+     <label class="f">Documento ou cargo (opcional)<input class="in" id="osxSignDoc" enterkeyhint="done"></label>
+     ${prev ? `<div class="muted">Já existe uma assinatura anterior (${esc(prev.nome)}, ${fmtDT(prev.at)}). Ela fica guardada no histórico.</div>` : ""}
+    </div>
+    <div class="osx-sign-padwrap"><canvas id="osxPad" class="osx-pad2" aria-label="Área para assinar com o dedo ou a caneta"></canvas><div class="osx-sign-line"><span>Assine acima da linha</span></div></div>
+   </div>
+   <footer class="osx-sign-f"><button type="button" class="btn" data-sig="clear">Limpar</button><span class="sp"></span><button type="button" class="btn" data-sig="cancel">Cancelar</button><button type="button" class="btn primary" data-sig="ok" disabled>Confirmar</button></footer>`;
+  document.body.appendChild(el); document.documentElement.classList.add("osx-noscroll");
+  const $q = s => el.querySelector(s), pad = $q("#osxPad"), name = $q("#osxSignName"), okBtn = $q('[data-sig="ok"]');
+  const scope = () => { const ids = [...el.querySelectorAll(".osxScope:checked")].map(i => i.value); return ids.length ? ids : (elig.length > 1 ? [] : [a.id]); };
+  const updSum = () => { const ids = scope(); $q("#osxResumo").textContent = ids.length ? resumoTexto(a.osId, ids) : "Marque ao menos um serviço."; check(); };
+  // traços guardados nas medidas da área em que começaram (bw x bh); ao girar a tela, o desenho inteiro é
+  // reencaixado na nova área mantendo a proporção (escala s, centralizado)
+  const strokes = []; let cur = null, ctx, dpr = 1, bw = 0, bh = 0, cw = 1, chh = 1, sc = 1, ox = 0, oy = 0;
+  const fit = () => { if (!bw) { sc = 1; ox = oy = 0; return; } sc = Math.min(cw / bw, chh / bh); ox = (cw - bw * sc) / 2; oy = (chh - bh * sc) / 2; };
+  const resize = () => { const r = pad.getBoundingClientRect(); dpr = Math.max(1, window.devicePixelRatio || 1); cw = Math.max(1, r.width); chh = Math.max(1, r.height); if (!strokes.length) { bw = 0; bh = 0; } pad.width = Math.round(cw * dpr); pad.height = Math.round(chh * dpr); ctx = pad.getContext("2d"); fit(); redraw(); };
+  const X = p => (ox + p.x * sc) * dpr, Y = p => (oy + p.y * sc) * dpr;
+  const drawSeg = (p, q2, w) => { ctx.lineWidth = w * sc * dpr; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#111"; ctx.beginPath(); ctx.moveTo(X(p), Y(p)); ctx.lineTo(X(q2), Y(q2)); ctx.stroke(); };
+  const width = p => p.t === "pen" ? 1.2 + 2.6 * (p.p || 0.5) : 2.6;
+  const redraw = () => { if (!ctx) return; ctx.clearRect(0, 0, pad.width, pad.height); strokes.forEach(s => { for (let i = 1; i < s.length; i++) drawSeg(s[i - 1], s[i], width(s[i])); if (s.length === 1) drawSeg(s[0], { x: s[0].x + 0.5, y: s[0].y }, width(s[0])); }); };
+  const pos = e => { const r = pad.getBoundingClientRect(); if (!bw) { bw = cw; bh = chh; fit(); } return { x: (e.clientX - r.left - ox) / sc, y: (e.clientY - r.top - oy) / sc, p: e.pressure || 0.5, t: e.pointerType }; };
+  const inked = () => strokes.reduce((t, s) => t + s.length, 0) >= 4;
+  const check = () => { okBtn.disabled = !(name.value.trim() && inked() && scope().length); };
+  pad.addEventListener("pointerdown", e => { e.preventDefault(); try { pad.setPointerCapture(e.pointerId); } catch (_) { } cur = [pos(e)]; strokes.push(cur); redraw(); });
+  pad.addEventListener("pointermove", e => { if (!cur) return; e.preventDefault(); let evs = e.getCoalescedEvents ? e.getCoalescedEvents() : null; if (!evs || !evs.length) evs = [e]; for (const ev of evs) { const p = pos(ev), last = cur[cur.length - 1]; cur.push(p); drawSeg(last, p, width(p)); } });
+  const up = () => { if (cur) { cur = null; check(); } };
+  pad.addEventListener("pointerup", up); pad.addEventListener("pointercancel", up); pad.addEventListener("lostpointercapture", up);
+  ["touchstart", "touchmove"].forEach(t => pad.addEventListener(t, e => e.preventDefault(), { passive: false }));
+  const ro = new ResizeObserver(() => resize()); ro.observe(pad);
+  name.addEventListener("input", check);
+  el.querySelectorAll(".osxScope").forEach(i => i.addEventListener("change", updSum));
+  let closed = false;
+  const close = (viaBack) => { if (closed) return; closed = true; ro.disconnect(); window.removeEventListener("popstate", onPop); el.remove(); document.documentElement.classList.remove("osx-noscroll"); if (!viaBack && history.state && history.state.osxSign) history.back(); };
+  const onPop = () => close(true);
+  try { history.pushState({ ...(history.state || {}), osxSign: 1 }, ""); } catch (_) { }
+  window.addEventListener("popstate", onPop);
+  $q('[data-sig="clear"]').onclick = () => { strokes.length = 0; bw = bh = 0; fit(); redraw(); check(); };
+  $q('[data-sig="cancel"]').onclick = () => { if (inked() && !confirm("Descartar a assinatura desenhada?")) return; close(false); };
+  okBtn.onclick = () => {
+    const escopo = scope(); if (!escopo.length || !name.value.trim() || !inked()) return check();
+    const resumo = resumoTexto(a.osId, escopo);
+    const k = 900 / bw, out = document.createElement("canvas"); out.width = 900; out.height = Math.max(200, Math.round(bh * k));
+    const cx = out.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, out.width, out.height); cx.strokeStyle = "#111"; cx.lineCap = "round"; cx.lineJoin = "round";
+    strokes.forEach(s => { for (let i = 1; i < s.length; i++) { cx.lineWidth = width(s[i]) * k; cx.beginPath(); cx.moveTo(s[i - 1].x * k, s[i - 1].y * k); cx.lineTo(s[i].x * k, s[i].y * k); cx.stroke(); } });
+    const rec = { id: uid(), osId: a.osId, escopo, tipo: o?.modalidade === "munck" ? "aceite" : "ciencia", nome: name.value.trim(), documento: $q("#osxSignDoc").value.trim(), at: nowISO(), resumo, hash: cyrb(resumo), img: out.toDataURL("image/png"), coletadoPor: me(), substitui: prev?.id || "", dispositivo: `${touchDev() ? "toque" : "mouse"}${strokes.some(s => s[0]?.t === "pen") ? " · caneta" : ""} · ${Math.round(screen.width)}x${Math.round(screen.height)}` };
+    const msg = W.clientCheck("osAss", null, rec); if (msg) { toast(msg); return; }
+    Store.put("osAss", rec); close(false); render(); toast("Assinatura coletada.");
+    setTimeout(() => document.getElementById("osxSec-assinatura")?.scrollIntoView({ block: "start", behavior: "smooth" }), 80);
+  };
+  resize(); updSum(); setTimeout(() => name.focus({ preventScroll: true }), 50);
 }
 function sendToReview(a) {
   const o = osOf(a), mine = atvsOf(a.osId).filter(x => isOwner(x) && SIT_OWNER_EDIT.includes(x.situacao || "afazer"));
@@ -548,22 +724,39 @@ async function finalizeOS(o) {
   const internal = !needsSig(o) && !sigOk;
   modal({ title: `Finalizar ${esc(o.numero)}`, ok: "Finalizar e gerar PDF",
     body: `<div>Confira antes: horários, fotos, serviços previstos, extras, materiais, despesas e assinatura. Ao finalizar:</div>
-      <ul><li>as atividades ficam finalizadas e bloqueadas;</li><li>os insumos da BetelMIX ligados ao estoque têm a baixa registrada (sem duplicar);</li><li>o relatório final em PDF é gerado e arquivado na O.S.</li></ul>
+      <ul><li>as atividades ficam finalizadas e bloqueadas;</li><li>as retiradas e devoluções de materiais do estoque BetelMIX ainda não lançadas são lançadas (sem duplicar);</li><li>o relatório final em PDF é gerado e arquivado na O.S.</li></ul>
       ${internal ? `<h3>Validação interna</h3>${fIn("valPor", "Validado por", W.me?.name || me())}${fTa("valObs", "Observação da validação", "", 2)}` : ""}`,
     onSubmit: f => { if (internal && !String(f.valPor || "").trim()) { toast("Informe quem validou."); return false; } doFinalize(o.id, internal ? { por: me(), nome: f.valPor.trim(), obs: (f.valObs || "").trim(), em: nowISO() } : null); } });
 }
+/* ---------------- materiais da O.S. no estoque ----------------
+   Regra: a retirada (Retirado/levado) dá saída física do estoque e a devolução dá entrada de volta.
+   O que foi aplicado/consumido fica como consumo da O.S. (saída − devolução). Cada linha de material
+   tem uma chave (atividade:material); lança só a diferença ainda não lançada, então correções e
+   reenvios não duplicam. Ferramenta retornável segue a mesma regra: enquanto não volta, fica fora do estoque. */
+const stockLine = m => m.origem === "betelmix" && !!m.itemId && byId("items", m.itemId)?.controlaEstoque !== false;
+function stockPosted(a, m) { const key = `${a.id}:${m.id}`; return r2(S.moves.filter(x => x.origem?.linha === key && !x.estornoDe && !(typeof isReversed === "function" && isReversed(x.id))).reduce((t, x) => t + (x.linhas || []).reduce((s2, l) => s2 + (x.tipo === "saida" ? num(l.qtd) : x.tipo === "devolucao" ? -num(l.qtd) : 0), 0), 0)); }
+const stockTarget = m => r2(num(m.qtdSaida) - num(m.qtdDevolvida));
+const stockPending = (a, m) => r2(stockTarget(m) - stockPosted(a, m));
+function stockStatus(a, m) {
+  if (!stockLine(m)) return `<span class="muted">${m.origem === "cliente" ? "do cliente" : m.origem === "compra" ? "compra da O.S." : "fora do estoque"}</span>`;
+  const p = stockPending(a, m), d = stockPosted(a, m);
+  return Math.abs(p) < 1e-9 ? `<span class="pos">lançado (${fmtQ(d)})</span>` : `<span class="osx-warn">a lançar: ${p > 0 ? "saída " + fmtQ(p) : "devolução " + fmtQ(-p)}</span>`;
+}
+function postStockAtv(a) {
+  const o = osOf(a); let n = 0;
+  for (const m of (a.materiais || [])) {
+    if (!stockLine(m)) continue; const diff = stockPending(a, m); if (Math.abs(diff) < 1e-9) continue;
+    const mv = postMove({ tipo: diff > 0 ? "saida" : "devolucao", linhas: [{ itemId: m.itemId, qtd: Math.abs(diff) }], origem: { tipo: "os", id: o.id, numero: o.numero, linha: `${a.id}:${m.id}`, atvId: a.id, responsavel: m.responsavel || a.responsavel || "" }, obs: `${o.numero} · ${a.titulo} · ${m.item} · ${diff > 0 ? "retirada por" : "devolução de"} ${nameOf(m.responsavel || a.responsavel)}` });
+    if (!mv) return { ok: false, msg: `Estoque de ${m.item} não lançado.`, n };
+    n++;
+  }
+  return { ok: true, n };
+}
 async function doFinalize(osId, val) {
   const o = byId("sos", osId), inc = includedAtvs(o);
-  // baixa de estoque sem duplicar: cada linha de material tem uma chave; posta só a diferença ainda não lançada
-  if (W.level("estoque") >= 2 && typeof postMove === "function") {
-    for (const a of inc) for (const m of (a.materiais || [])) {
-      if (m.origem !== "betelmix" || m.natureza === "retornavel" || !m.itemId) continue;
-      const key = `${a.id}:${m.id}`, posted = S.moves.filter(x => x.origem?.linha === key && !x.estornoDe && !(typeof isReversed === "function" && isReversed(x.id))).reduce((t, x) => t + (x.linhas || []).reduce((s, l) => s + (x.tipo === "saida" ? num(l.qtd) : x.tipo === "devolucao" ? -num(l.qtd) : 0), 0), 0);
-      const diff = r2(num(m.qtdConsumida) - posted); if (Math.abs(diff) < 1e-9) continue;
-      const mv = postMove({ tipo: diff > 0 ? "saida" : "devolucao", linhas: [{ itemId: m.itemId, qtd: Math.abs(diff) }], origem: { tipo: "os", id: o.id, numero: o.numero, linha: key }, obs: `${o.numero} · ${a.titulo} · ${m.item}` });
-      if (!mv) { toast(`Baixa de estoque de ${m.item} não registrada. Corrija o estoque e finalize de novo (nada é lançado em dobro).`); return; }
-    }
-  } else if (inc.some(a => (a.materiais || []).some(m => m.itemId && m.origem === "betelmix" && m.natureza !== "retornavel"))) toast("Sem permissão no Estoque: a baixa dos insumos não foi lançada. Peça a quem cuida do estoque.");
+  // estoque: retirada e devolução lançadas sem duplicar (só a diferença ainda não lançada de cada linha)
+  if (W.level("estoque") >= 2) { for (const a of inc) { const r = postStockAtv(a); if (!r.ok) { toast(r.msg + " Corrija o estoque e finalize de novo (nada é lançado em dobro)."); return; } } }
+  else if (inc.some(a => (a.materiais || []).some(m => stockLine(m) && stockPending(a, m)))) toast("Sem permissão no Estoque: a retirada e a devolução dos materiais não foram lançadas. Peça a quem cuida do estoque.");
   const T = nowISO();
   atvsOf(o.id).forEach(a => { if (a.situacao !== "finalizada") putAtv(a.id, n => { n.situacao = "finalizada"; n.finalizadaEm = T; n.finalizadaPor = me(); n.revisao = { ...(n.revisao || {}), por: me(), em: T }; }); });
   mut("sos", o.id, n => { if (val) n.validacaoInterna = val; n.fluxo = "finalizada"; if (OS_OPEN.includes(n.status) || n.status === "aberta") n.status = "concluida"; n.execucao = n.execucao || todayISO(); }, "Execução revisada e finalizada");
@@ -606,8 +799,8 @@ async function reportPDF(o) {
     if (desc) tb([`${ex ? "Serviço extra" : "Serviço executado"}: ${a.titulo}`], [[desc]], { theme: "grid" });
     else { doc.setFont("helvetica", "bold"); doc.setFontSize(10.5); doc.setTextColor(...ACC); doc.text(pdfTxt(`${ex ? "Serviço extra" : "Serviço executado"}: ${a.titulo}`), M, y + 2); doc.setTextColor(30); y += 6; }
     const ex2 = [...(a.execucoes || [])].sort((x1, x2) => `${x1.data}${x1.inicio}`.localeCompare(`${x2.data}${x2.inicio}`));
-    if (ex2.length) tb(["Data", "Início", "Término", "Duração", "Descrição / ocorrências / pendências"], ex2.map(x => [fmt(x.data), x.inicio || "", x.fim || "", fmtDur(durMin(x.inicio, x.fim)), [x.descricao, x.ocorrencias && "Ocorrências: " + x.ocorrencias, x.pendencias && "Pendências: " + x.pendencias, x.proximos && "Próximos passos: " + x.proximos].filter(Boolean).join("\n")]), { columnStyles: { 0: { cellWidth: 20 }, 1: { cellWidth: 14 }, 2: { cellWidth: 16 }, 3: { cellWidth: 16 } } });
-    if (o.modalidade === "munck" && a.munck && !ex) { const k = a.munck, c = munckCalc(k); tb(["Munck: deslocamento e operação", ""], [["Saída da base", fmtDTl(k.saidaEm)], ["Chegada ao local", fmtDTl(k.chegadaEm)], ["Início / término da operação", `${fmtDTl(k.inicioOp)} / ${fmtDTl(k.fimOp)}`], ["Retorno à base", fmtDTl(k.retornoEm)], ["Local", k.local || o.local || ""], ["Odômetro saída / retorno", `${k.odoSaida ?? ""} / ${k.odoRetorno ?? ""} km`], ["Quilometragem percorrida", c.km != null ? c.km.toLocaleString("pt-BR") + " km" : ""], ["Tempo total fora da base", fmtDur(c.fora)], ["Tempo de operação", fmtDur(c.op)]], { columnStyles: { 0: { fontStyle: "bold", cellWidth: 60 } } }); }
+    if (ex2.length) tb(["Data", "Início", "Término", "Duração", "Descrição / ocorrências / pendências"], ex2.map(x => [fmt(x.data), x.inicio || "", (x.dataFim && x.dataFim !== x.data ? fmt(x.dataFim).slice(0, 5) + " " : "") + (x.fim || ""), fmtDur(durExec(x)), [x.descricao, x.ocorrencias && "Ocorrências: " + x.ocorrencias, x.pendencias && "Pendências: " + x.pendencias, x.orientacoes && "Orientações: " + x.orientacoes, x.proximos && "Próximos passos: " + x.proximos].filter(Boolean).join("\n")]), { columnStyles: { 0: { cellWidth: 20 }, 1: { cellWidth: 14 }, 2: { cellWidth: 16 }, 3: { cellWidth: 16 } } });
+    if (o.modalidade === "munck" && a.munck && !ex && o.relMunck !== false) { const k = a.munck, c = munckCalc(k); tb(["Munck: deslocamento e operação", ""], [["Saída da base", fmtDTl(k.saidaEm)], ["Chegada ao local", fmtDTl(k.chegadaEm)], ["Início / término da operação", `${fmtDTl(k.inicioOp)} / ${fmtDTl(k.fimOp)}`], ["Retorno à base", fmtDTl(k.retornoEm)], ["Local", k.local || o.local || ""], ["Odômetro saída / retorno", `${k.odoSaida ?? ""} / ${k.odoRetorno ?? ""} km`], ["Quilometragem percorrida", c.km != null ? c.km.toLocaleString("pt-BR") + " km" : ""], ["Tempo total fora da base", fmtDur(c.fora)], ["Tempo de operação", fmtDur(c.op)]], { columnStyles: { 0: { fontStyle: "bold", cellWidth: 60 } } }); }
     const mats = (a.materiais || []).filter(m => num(m.qtdConsumida) > 0);
     if (mats.length) tb(["Material aplicado", "Qtd", "Un", "Origem"], mats.map(m => [m.item, fmtQ(m.qtdConsumida), m.unidade || "", label(MAT_ORIG, m.origem)]), { columnStyles: { 1: { halign: "right", cellWidth: 18 }, 2: { cellWidth: 14 }, 3: { cellWidth: 38 } } });
   }
@@ -665,6 +858,8 @@ async function sendWhats(o) {
   const msg = `Olá! Segue o relatório de atendimento da O.S. ${o.numero} — ${clientName(o)} (${modalLabel(o)}${first ? ", " + fmt(first) : ""}). Qualquer dúvida, estamos à disposição. BETELMIX`;
   modal({ title: "Enviar pelo WhatsApp", ok: "Preparar envio",
     body: `<div class="muted">Não há integração autorizada do WhatsApp Business configurada. O app usa o compartilhamento do celular (escolha o WhatsApp e o contato) ou baixa o PDF e abre a conversa com a mensagem pronta para você anexar o arquivo. O envio só é registrado como <b>confirmado</b> quando uma integração confirma a entrega; aqui fica registrado como "preparado".</div>
+      ${(() => { const partner = byId("partners", o.partnerId), cs = [...(o.contatoTelefone ? [{ nome: o.contato || "Contato da O.S.", tel: o.contatoTelefone }] : []), ...(partner?.contatos || []).filter(c => c.telefone || c.celular || c.whatsapp).map(c => ({ nome: c.nome || "Contato", tel: c.whatsapp || c.celular || c.telefone, cargo: c.cargo }))].filter((c, i, L) => L.findIndex(x => digits(x.tel) === digits(c.tel)) === i);
+        return cs.length ? `<label class="f">Contato do cliente<select class="in" id="osxWaPick">${cs.map(c => `<option value="${esc(c.tel)}">${esc(c.nome)}${c.cargo ? " · " + esc(c.cargo) : ""} — ${esc(c.tel)}</option>`).join("")}<option value="">Outro número (digitar)</option></select></label>` : `<div class="muted">Nenhum contato com telefone no cadastro do cliente. Digite o número.</div>`; })()}
       ${fIn("fone", "WhatsApp do cliente (com DDD)", phone ? "+" + phone : "", "tel")}${fTa("msg", "Mensagem", msg, 3)}`,
     onSubmit: f => {
       let t = digits(f.fone); if (t.length === 10 || t.length === 11) t = "55" + t;
@@ -684,6 +879,7 @@ async function sendWhats(o) {
         } catch (e) { toast("Não foi possível preparar o envio: " + (e.message || e)); }
       })();
     } });
+  const pk = document.getElementById("osxWaPick"), fe = document.querySelector('#mform [name="fone"]'); if (pk && fe) { const sync = () => { if (pk.value) fe.value = pk.value; }; pk.addEventListener("change", sync); if (!fe.value) sync(); }
 }
 
 /* ---------------- histórico (servidor) ---------------- */
@@ -701,25 +897,60 @@ async function showHistory(osId, atvId) {
 
 /* ---------------- registro das ações ---------------- */
 Object.assign(A, {
-  osxOpen: (d, el, e) => { e?.preventDefault?.(); setView("atv", d.id); },
+  osxOpen: (d, el, e) => { e?.preventDefault?.(); openAtv(d.id); },
+  osxCloseSel: () => { UI.oqSel = null; render(); },
+  osxCatTab: d => { UI.catTab = d.v; render(); },
+  osxOsRespF: d => { UI.osResp = d.v; UI.osFilter = "todas"; render(); },
+  osxCatNew: d => { if (canCats()) catModal("", d.id || ""); },
+  osxCatEdit: d => { if (canCats()) catModal(d.id); },
+  osxCatToggle: d => { const c = byId("itemCats", d.id); if (!c || !canCats()) return; const on = c.ativo === false; mut("itemCats", c.id, n => { n.ativo = on; }, on ? "Reativada" : "Inativada"); toast(on ? "Reativada." : "Inativada: deixa de aparecer para novas classificações."); },
+  osxCatSeed: () => { if (!canCats()) return; const novos = []; CAT_SEED.forEach(([c, subs], i) => { const cid = "cat-" + slugify(c); if (!byId("itemCats", cid)) novos.push({ id: cid, nome: c, paiId: "", ordem: i + 1 }); subs.forEach(s2 => { const sid = cid + "--" + slugify(s2); if (!byId("itemCats", sid)) novos.push({ id: sid, nome: s2, paiId: cid, ordem: 0 }); }); });
+    if (!novos.length) return toast("A classificação sugerida já está cadastrada.");
+    confirmBox(`Cadastrar ${novos.filter(x => !x.paiId).length} categoria(s) e ${novos.filter(x => x.paiId).length} subcategoria(s) da classificação sugerida? As que já existem não são alteradas.`, () => { novos.forEach(x => Store.put("itemCats", { ...x, ativo: true, createdAt: nowISO(), criadoPor: me(), history: [{ at: nowISO(), text: "Criada pela classificação sugerida" }] })); toast("Classificação sugerida cadastrada."); }, "Cadastrar"); },
+  osxCatApply: () => { const sel = UI.catSel || new Set(), cat = document.getElementById("osxBCat")?.value, sub = document.getElementById("osxBSub")?.value, ctl = document.getElementById("osxBCtl")?.value;
+    if (!sel.size) return toast("Marque ao menos um item."); if (!cat) return toast("Escolha a categoria.");
+    const its = [...sel].map(id => byId("items", id)).filter(Boolean);
+    confirmBox(`Classificar ${its.length} item(ns) em <b>${esc(catName(cat))}${sub ? " › " + esc(catName(sub)) : ""}</b>${ctl ? ` como <b>${esc(label(CONTROLE, ctl))}</b>` : ""}?<div class="muted" style="margin-top:6px">${its.slice(0, 12).map(i => esc(`${i.codigo || ""} ${i.nome}`)).join("<br>")}${its.length > 12 ? "<br>…" : ""}</div>`, () => {
+      its.forEach(i => mut("items", i.id, n => { n.catId = cat; n.subcatId = sub || ""; if (ctl) n.controle = ctl; }, `Classificado em ${catName(cat)}${sub ? " › " + catName(sub) : ""}`)); UI.catSel = new Set(); toast(`${its.length} item(ns) classificado(s).`); render(); }, "Classificar"); },
+  osxGo: d => { const el = document.getElementById("osxSec-" + d.v); if (el) el.scrollIntoView({ block: "start", behavior: "smooth" }); },
+  osxStock: d => { const a = byId("osAtv", d.id); if (!a || W.level("estoque") < 2) return toast("Somente quem cuida do estoque lança retiradas e devoluções."); const r = postStockAtv(a); if (r.ok) toast(r.n ? `${r.n} lançamento(s) de estoque registrado(s).` : "Nada a lançar."); else toast(r.msg); render(); },
+  osxTab: d => { UI.oq = { ...(UI.oq || {}), tab: d.v }; render(); },
+  osxF2: d => { UI.oq = { ...(UI.oq || {}), tab: "atv", sit: "todas", [d.k]: d.v }; setView("atividades"); },
   osxSit: d => { UI.oq = { ...(UI.oq || {}), sit: UI.oq?.sit === d.v ? "abertas" : d.v }; render(); },
   osxExec: d => { const a = byId("osAtv", d.id); if (a && canEditAtv(a)) execModal(a, d.rid); },
   osxNowField: d => { const i = document.querySelector(`#mform [name="${d.f}"]`); if (i) { i.value = nowHM(); i.dispatchEvent(new Event("input", { bubbles: true })); } },
   osxPhoto: d => { const a = byId("osAtv", d.id); if (a && canEditAtv(a)) photoModal(a, d.link, d.rid); },
-  osxReplace: d => { const doc = byId("docs", d.id), a = doc && byId("osAtv", String(doc.reference).slice(6)); if (a && canEditAtv(a)) photoModal(a, doc.vinculo?.tipo, "", doc.id); },
+  osxReplace: d => { const doc = byId("docs", d.id), a = doc && byId("osAtv", String(doc.reference).slice(6)); if (!a || !canEditAtv(a)) return; const t = doc.vinculo?.tipo || "geral", vid = doc.vinculo?.id || ""; photoModal(a, vid ? (t === "execucao" ? "exec" : t === "trazido" ? "trazido" : "levado") : t, vid, doc.id); },
+  osxRecover: d => { const a = byId("osAtv", d.id); if (!a) return; stageLoad(a.id).then(st => { if (!st || !st.files.length) { stageDrop(a.id); render(); return toast("Nada para recuperar."); } photoModal(a, st.meta?.link, "", st.meta?.replaceId || "", st); }); },
+  osxDiscard: d => { stageDrop(d.id).then(() => render()); },
   osxDropFile: d => { (W._osxFiles || []).splice(+d.v, 1); W._osxPrev?.(); },
   osxMat: d => { const a = byId("osAtv", d.id); if (a && canEditAtv(a)) matModal(a, d.rid); },
   osxDesp: d => { const a = byId("osAtv", d.id); if (a && canEditAtv(a)) despModal(a, d.rid); },
   osxExtra: d => { const a = byId("osAtv", d.id); if (a) extraModal(a); },
   osxEditExtra: d => { const a = byId("osAtv", d.id); if (a && canEditAtv(a)) extraModal(a, a.id); },
-  osxSign: d => { const a = byId("osAtv", d.id); if (a) signModal(a); },
-  osxPadClear: () => { const c = document.getElementById("osxPad"); if (c) { c.getContext("2d").clearRect(0, 0, c.width, c.height); c._drawn = false; } },
+  osxSign: d => { const a = byId("osAtv", d.id); if (a) signScreen(a); },
   osxSigView: d => { const s = byId("osAss", d.id); if (s) modal({ title: `Assinatura de ${esc(s.nome)}`, ok: "Fechar", body: `<div class="muted">${fmtDT(s.at)} · coletada por ${esc(nameOf(s.coletadoPor))} · resumo ${esc(s.hash)}</div><img src="${s.img}" alt="assinatura" style="max-width:100%;background:#fff;border-radius:8px"><pre class="osx-resumo">${esc(s.resumo)}</pre>`, onSubmit: () => { } }); },
   osxSend: d => { const a = byId("osAtv", d.id); if (a) sendToReview(a); },
   osxMunckNow: d => { const a = byId("osAtv", d.id); if (a && canEditAtv(a)) putAtv(a.id, n => { n.munck = { ...(n.munck || {}), [d.k]: nowLocal() }; if (n.situacao === "afazer") n.situacao = "execucao"; }); },
   osxReturn: d => { const a = byId("osAtv", d.id); if (!a) return; modal({ title: "Devolver para correção", ok: "Devolver", body: `${fTa("texto", "O que precisa ser corrigido", "", 3)}<label class="row" style="gap:6px"><input type="checkbox" name="todas" value="1" checked> Devolver também as outras atividades deste responsável nesta O.S. que estão em revisão</label>`, onSubmit: f => { if (!f.texto.trim()) { toast("Descreva a correção."); return false; } const L = f.todas ? atvsOf(a.osId).filter(x => lc(x.responsavel) === lc(a.responsavel) && x.situacao === "revisao") : [a]; if (!L.includes(a)) L.push(a); L.forEach(x => putAtv(x.id, n => { n.situacao = "correcao"; n.correcao = { texto: f.texto.trim(), por: me(), porNome: W.me?.name || "", em: nowISO() }; })); toast("Devolvido para correção."); } }); },
   osxCommercial: d => { const a = byId("osAtv", d.id), ac = a?.aprovacaoComercial || {}; if (!a) return; modal({ title: "Aprovação comercial do serviço extra", ok: "Salvar", body: `<div class="muted">Registro separado da assinatura de ciência do atendimento.</div><div class="grid2">${fSel("status", "Situação", DECISAO, ac.status || "aprovado")}${fSel("forma", "Forma", FORMA, ac.forma || "whatsapp")}</div><div class="grid2">${fIn("cliente", "Aprovado por (cliente)", ac.cliente || "")}${fIn("em", "Data", ac.em || todayISO(), "date")}</div>${fIn("valor", "Valor combinado (R$, opcional)", ac.valor ?? "", "number", 'min="0" step="0.01"')}${fTa("obs", "Observação", ac.obs || "", 2)}`, onSubmit: f => { putAtv(a.id, n => { n.aprovacaoComercial = { status: f.status, forma: f.forma, cliente: f.cliente.trim(), em: f.em, valor: f.valor === "" ? "" : r2(num(f.valor)), obs: f.obs.trim(), registradoPor: me(), registradoEm: nowISO() }; }, "Aprovação comercial registrada."); } }); },
-  osxAddAtv: d => { const o = byId("sos", d.id); if (!o) return; refreshAssignees().then(() => { formModal("atv:" + o.id, { title: "Adicionar atividade prevista", ok: "Adicionar", body: `${fIn("titulo", "Atividade", "")}${fTa("descricao", "O que fazer (informações para a execução)", "", 3)}<div class="grid2"><label class="f">Responsável<select class="in" name="responsavel">${assigneeOpts("")}</select></label>${fIn("prazo", "Prazo", o.prazo || "", "date")}</div>`, onSubmit: f => { if (!f.titulo.trim() || !f.responsavel) { toast("Informe a atividade e o responsável."); return false; } const n = { id: uid(), osId: o.id, tipo: "prevista", titulo: f.titulo.trim(), descricao: f.descricao.trim(), responsavel: lc(f.responsavel), responsavelNome: nameOf(f.responsavel), prazo: f.prazo, situacao: "afazer", execucoes: [], materiais: [], despesas: [], createdAt: nowISO(), criadoPor: me() }; Store.put("osAtv", n); dropDraft("atv:" + o.id); toast(`Atividade atribuída a ${nameOf(f.responsavel)}.`); } }); }); },
+  osxAddAtv: d => { const o = byId("sos", d.id); if (!o) return; refreshAssignees().then(() => { formModal("atv:" + o.id, { title: "Adicionar atividade prevista", ok: "Adicionar", restore: false,
+    body: `${fIn("titulo", "Atividade (serviço previsto)", "")}${fTa("descricao", "O que fazer (informações para a execução)", "", 3)}<div class="grid2">${respInput("responsavel", o.responsavel || "", "Responsável pela atividade")}${fIn("prazo", "Prazo", o.prazo || "", "date")}</div>${osResp(o) ? `<div class="muted">Sugerido o responsável pela O.S. (${esc(nameOf(o.responsavel))}). Troque se outra pessoa for executar.</div>` : ""}`,
+    onSubmit: f => { if (!f.titulo.trim()) { toast("Informe a atividade."); return false; } const R = parseResp(f.responsavel); if (R.error || !R.email) { toast(R.error || "Escolha o responsável pela atividade."); return false; }
+      const n = { id: uid(), osId: o.id, tipo: "prevista", titulo: f.titulo.trim(), descricao: f.descricao.trim(), responsavel: R.email, responsavelNome: R.name, prazo: f.prazo, situacao: "afazer", execucoes: [], materiais: [], despesas: [], createdAt: nowISO(), criadoPor: me() };
+      Store.put("osAtv", n); dropDraft("atv:" + o.id); toast(`Atividade atribuída a ${R.name}${o.rascunho ? " (a O.S. ainda é rascunho: libere para execução)" : ""}.`); } }); }); },
+  osxResp: d => { const o = byId("sos", d.id); if (!o) return; refreshAssignees().then(() => {
+    const cur = osResp(o), L = atvsOf(o.id).filter(a => cur && lc(a.responsavel) === cur && a.situacao !== "finalizada");
+    modal({ title: cur ? `Transferir responsabilidade da ${esc(o.numero)}` : `Responsável pela ${esc(o.numero)}`, ok: cur ? "Transferir" : "Salvar",
+      body: `${cur ? `<div class="muted">Atual: <b>${esc(nameOf(cur))}</b></div>` : ""}${respInput("novo", "", "Novo responsável pela O.S.")}
+        ${L.length ? `<label class="row osx-chk"><input type="checkbox" name="levar" value="1"> Transferir também ${L.length} atividade(s) em aberto de ${esc(nameOf(cur))} para o novo responsável</label><div class="muted">Sem marcar, as atividades continuam com quem já está executando.</div>` : ""}
+        ${fIn("motivo", "Motivo (fica no histórico)", "")}`,
+      onSubmit: f => { const R = parseResp(f.novo); if (R.error || !R.email) { toast(R.error || "Escolha o novo responsável."); return false; } if (R.email === cur) { toast("Este já é o responsável."); return false; }
+        mut("sos", o.id, n => { n.responsavel = R.email; n.responsavelNome = R.name; n.transferencias = [...(n.transferencias || []), { de: cur, para: R.email, em: nowISO(), por: me(), motivo: f.motivo.trim(), atividades: f.levar ? L.map(a => a.id) : [] }]; }, cur ? `Responsabilidade transferida de ${nameOf(cur)} para ${R.name}${f.motivo ? " (" + f.motivo.trim() + ")" : ""}` : `Responsável definido: ${R.name}`);
+        if (f.levar) L.forEach(a => putAtv(a.id, n => { n.responsavel = R.email; n.responsavelNome = R.name; }));
+        toast(cur ? `Responsabilidade transferida para ${R.name}${f.levar ? ` com ${L.length} atividade(s)` : ""}.` : `Responsável definido: ${R.name}.`); } }); }); },
+  osxRelease: d => { const o = byId("sos", d.id); if (!o) return; if (!osResp(o)) { toast("Defina o responsável pela O.S. antes de liberar para execução."); return A.osxResp(d); }
+    const L = atvsOf(o.id); confirmBox(`Liberar a ${esc(o.numero)} para execução? ${L.length ? `${L.length} atividade(s) passam a aparecer para os responsáveis.` : "Ainda não há atividades: o responsável pela O.S. já poderá vê-la."}`, () => { mut("sos", o.id, n => { n.rascunho = false; n.liberadaEm = nowISO(); n.liberadaPor = me(); if (n.status === "aberta") n.status = "programada"; }, "Liberada para execução"); toast("O.S. liberada para execução."); }, "Liberar"); },
   osxFinalize: d => { const o = byId("sos", d.id); if (o) finalizeOS(o); },
   osxReportGet: d => { const o = byId("sos", d.id); if (o) reportBlob(o).then(({ blob, name }) => saveFile(name, blob)).catch(e => toast(e.message || String(e))); },
   osxWhats: d => { const o = byId("sos", d.id); if (o) sendWhats(o); },
@@ -728,6 +959,12 @@ Object.assign(A, {
 });
 Object.assign(C, {
   osxF: el => { UI.oq = { ...(UI.oq || {}), [el.dataset.k]: el.value }; render(); },
+  osxOsResp: el => { UI.osResp = el.value; render(); },
+  osxCatF: el => { UI.catF = { ...(UI.catF || {}), [el.dataset.k]: el.value, ...(el.dataset.k === "cat" ? { sub: "" } : {}) }; render(); },
+  osxCatPick: el => { const s2 = UI.catSel || (UI.catSel = new Set()); el.checked ? s2.add(el.dataset.id) : s2.delete(el.dataset.id); UI.catB = { cat: document.getElementById("osxBCat")?.value, sub: document.getElementById("osxBSub")?.value, ctl: document.getElementById("osxBCtl")?.value }; render(); },
+  osxCatAll: el => { UI.catSel = new Set(el.checked ? unclassified().map(i => i.id) : []); UI.catB = { cat: document.getElementById("osxBCat")?.value, sub: document.getElementById("osxBSub")?.value, ctl: document.getElementById("osxBCtl")?.value }; render(); },
+  osxItemCat: el => { if (!UI.drawer) return; const k = el.dataset.k, v = el.value; mut("items", UI.drawer.id, n => { n[k] = v; if (k === "catId") n.subcatId = ""; }, k === "controle" ? `Controle: ${label(CONTROLE, v) || "não definido"}` : `Classificação: ${catPath({ catId: k === "catId" ? v : byId("items", UI.drawer.id)?.catId, subcatId: k === "subcatId" ? v : "" }) || "sem categoria"}`); },
+  osxRelMunck: el => { if (!isEd()) return; mut("sos", el.dataset.id, n => { n.relMunck = el.checked; }, el.checked ? "Dados do Munck aprovados para o relatório do cliente" : "Dados do Munck retirados do relatório do cliente"); },
   osxMunck: el => { const a = byId("osAtv", el.dataset.id); if (!a || !canEditAtv(a)) return; const k = el.dataset.k, v = el.type === "number" ? (el.value === "" ? "" : num(el.value)) : el.value; putAtv(a.id, n => { n.munck = { ...(n.munck || {}), [k]: v }; if (n.situacao === "afazer") n.situacao = "execucao"; }); const c = munckCalc({ ...(a.munck || {}), [k]: v }); if (c.erros.length) toast(c.erros[0]); },
   osxDocRep: el => { const d = byId("docs", el.dataset.id); if (d) Store.put("docs", { ...clean(d), noRelatorio: el.checked }); },
   osxResp: el => { const a = byId("osAtv", el.dataset.id); if (a && el.value) putAtv(a.id, n => { n.responsavel = lc(el.value); n.responsavelNome = nameOf(el.value); }, `Responsável alterado para ${nameOf(el.value)}.`); },
@@ -736,6 +973,7 @@ Object.assign(C, {
   osxInterna: el => mut("sos", el.dataset.id, n => { n.interna = el.checked; if (el.checked) n.partnerId = n.partnerId || ""; }),
   osxShare: el => { if (!W.isAdmin()) return; mut("sos", el.dataset.id, n => { n.compartilhamento = { autorizado: el.checked, por: me(), em: nowISO() }; }, el.checked ? "Compartilhamento com o cliente autorizado" : "Compartilhamento com o cliente revogado"); }
 });
+document.addEventListener("change", e => { if (e.target?.id === "osxBCat") { UI.catB = { cat: e.target.value, sub: "", ctl: document.getElementById("osxBCtl")?.value }; render(); } });
 document.addEventListener("input", e => { if (e.target?.id === "osxQ") { clearTimeout(W._oqT); const v = e.target.value; W._oqT = setTimeout(() => { UI.oq = { ...(UI.oq || {}), q: v }; render(); const i = document.getElementById("osxQ"); if (i) { i.focus(); i.setSelectionRange(v.length, v.length); } }, 250); } });
 
 function newOSModal() {
@@ -746,26 +984,125 @@ function newOSModal() {
       <label class="f">Cliente<select class="in" name="partnerId">${opts(clients, "", "Sem cliente (O.S. interna de galpão)")}</select></label>
       <div class="grid2">${fIn("local", "Local de atendimento", "")}${fIn("prazo", "Prazo", "", "date")}</div>
       <div class="grid2">${fIn("contato", "Contato no local", "")}${fIn("contatoTelefone", "Telefone / WhatsApp", "", "tel")}</div>
+      ${respInput("responsavel", "", "Responsável pela O.S.")}
       ${fTa("escopo", "Serviços previstos", "", 3)}
-      <div class="muted">Para O.S. interna (sem cliente), escolha Galpão e informe o equipamento, setor ou projeto na tela da O.S.</div>`,
+      <div class="muted">Sem responsável, a O.S. fica como <b>rascunho</b> e só vai para os colaboradores depois de "Liberar para execução". Para O.S. interna (sem cliente), escolha Galpão e informe o equipamento, setor ou projeto na tela da O.S.</div>`,
     onSubmit: f => {
       if (!f.partnerId && f.modalidade !== "galpao") { toast("Escolha o cliente. Sem cliente, só O.S. interna de galpão."); return false; }
-      const o = { id: uid(), numero: nextNumber("os"), partnerId: f.partnerId, interna: !f.partnerId, modalidade: f.modalidade, tipo: f.tipo, status: "aberta", abertura: todayISO(), programada: "", prazo: f.prazo, local: f.local.trim(), contato: f.contato.trim(), contatoTelefone: f.contatoTelefone.trim(), escopo: f.escopo.trim(), problema: f.escopo.trim(), tecnico: "", checklist: [], materiais: [], horas: [], despesas: [], createdAt: nowISO(), history: [{ at: nowISO(), text: "OS aberta" }] };
-      Store.put("sos", o); dropDraft("novaos"); toast(`${o.numero} aberta. Agora adicione as atividades e os responsáveis.`); setTimeout(() => setView("os-det", o.id), 30);
+      const R = parseResp(f.responsavel); if (R.error) { toast(R.error); return false; }
+      const o = { id: uid(), numero: nextNumber("os"), partnerId: f.partnerId, responsavel: R.email, responsavelNome: R.name || "", rascunho: !R.email, liberadaEm: R.email ? nowISO() : "", interna: !f.partnerId, modalidade: f.modalidade, tipo: f.tipo, status: "aberta", abertura: todayISO(), programada: "", prazo: f.prazo, local: f.local.trim(), contato: f.contato.trim(), contatoTelefone: f.contatoTelefone.trim(), escopo: f.escopo.trim(), problema: f.escopo.trim(), tecnico: "", checklist: [], materiais: [], horas: [], despesas: [], createdAt: nowISO(), history: [{ at: nowISO(), text: "OS aberta" + (R.email ? " e liberada para " + R.name : " como rascunho (sem responsável)") }] };
+      Store.put("sos", o); dropDraft("novaos"); toast(R.email ? `${o.numero} aberta e liberada. Agora adicione as atividades.` : `${o.numero} salva como rascunho. Defina o responsável para liberar.`); setTimeout(() => setView("os-det", o.id), 30);
     } });
 }
 
+/* ================= Categorias de itens (estoque e catálogo) ================= */
+const CAT_SEED = [
+  ["Elétrica e automação", ["Cabos", "Bornes", "Proteção", "Comando", "Sensores", "Fontes", "CLPs e IHMs"]],
+  ["Pesagem e instrumentação", ["Células de carga", "Indicadores", "Caixas de junção", "Acessórios"]],
+  ["Pneumática", ["Válvulas", "Cilindros", "Conexões", "Preparação de ar"]],
+  ["Hidráulica", ["Bombas", "Válvulas", "Mangueiras", "Conexões", "Vedações"]],
+  ["Mecânica e transmissão", ["Rolamentos", "Mancais", "Correias", "Roletes", "Redutores e motorredutores"]],
+  ["Aço e fabricação", ["Chapas", "Tubos", "Perfis", "Barras"]],
+  ["Fixação e montagem", ["Parafusos", "Porcas", "Arruelas", "Chumbadores", "Cabos de aço", "Grampos"]],
+  ["Consumíveis", ["Soldagem", "Abrasivos", "Lubrificação", "Pintura", "Limpeza", "Vedação"]],
+  ["Ferramentas e equipamentos", ["Ferramentas manuais", "Ferramentas elétricas", "Instrumentos retornáveis"]],
+  ["Segurança e EPI", ["EPI", "Sinalização"]]
+];
+const slugify = t => String(t).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const canCats = () => W.level("catalogo") >= 2;
+const catPath = i => i?.catId ? catName(i.catId) + (i.subcatId ? " › " + catName(i.subcatId) : "") : "";
+const unclassified = () => live(S.items).filter(i => !i.catId && i.tipo !== "servico" && i.tipo !== "equipamento");
+function catFilterBar(scope) {
+  const F = (UI.catF = UI.catF || { cat: "", sub: "" });
+  return `<div class="osx-filters osx-catbar" data-scope="${scope}"><select class="in" data-c="osxCatF" data-k="cat" aria-label="Categoria">${opts([...catsTop(true).map(c => [c.id, c.nome + (c.ativo === false ? " (inativa)" : "")]), ["__sem", "Itens a classificar"]], F.cat, "Todas as categorias")}</select>
+   ${F.cat && F.cat !== "__sem" ? `<select class="in" data-c="osxCatF" data-k="sub" aria-label="Subcategoria">${opts(subsOf(F.cat, true).map(c => [c.id, c.nome]), F.sub, "Todas as subcategorias")}</select>` : ""}
+   ${catsAll().length ? "" : `<span class="muted">Sem categorias cadastradas.${canCats() ? ` <button type="button" class="link-btn" data-a="nav" data-v="categorias">Criar categorias</button>` : ""}</span>`}</div>`;
+}
+const catFilterOn = () => !!(UI.catF && (UI.catF.cat || UI.catF.sub));
+const itemInCat = i => !catFilterOn() || itemMatches(i, UI.catF.cat, UI.catF.sub);
+function withItems(pred, fn) { const keep = S.items; try { S.items = keep.filter(i => i.deletedAt || pred(i)); return fn(); } finally { S.items = keep; } }
+
+function vCats() {
+  if (W.level("catalogo") < 1 && W.level("estoque") < 1) return emptyBox("Sem permissão para ver as categorias de itens.");
+  const tab = UI.catTab || "arvore", ed = canCats(), tops = catsTop(true), pend = unclassified();
+  const head = `<div class="ph"><div><h1>Categorias de itens</h1><div class="sub">Classificação usada no cadastro de itens, no estoque, nos relatórios e na escolha de materiais da O.S. A categoria é separada do tipo de controle (peça aplicada, insumo consumível ou ferramenta retornável).</div></div><span class="sp"></span>${ed ? `<button class="btn" data-a="osxCatSeed">Criar classificação sugerida</button><button class="btn primary" data-a="osxCatNew">${ic("plus")}Nova categoria</button>` : ""}</div>
+  <div class="tabs">${[["arvore", "Categorias"], ["classificar", `Itens a classificar (${pend.length})`], ["relatorio", "Relatório por categoria"]].map(([k, l]) => `<button class="${tab === k ? "on" : ""}" data-a="osxCatTab" data-v="${k}">${l}</button>`).join("")}</div>`;
+  if (tab === "classificar") {
+    if (!pend.length) return head + emptyBox("Todos os itens estão classificados.");
+    const sel = UI.catSel || (UI.catSel = new Set());
+    return head + `<div class="muted" style="margin-bottom:8px">Marque os itens, escolha a categoria, a subcategoria e o tipo de controle e confirme. Nada é alterado antes da confirmação.</div>
+    ${ed ? `<div class="osx-filters"><select class="in" id="osxBCat" aria-label="Categoria">${opts(catsTop().map(c => [c.id, c.nome]), UI.catB?.cat || "", "Categoria…")}</select><select class="in" id="osxBSub" aria-label="Subcategoria">${opts(UI.catB?.cat ? subsOf(UI.catB.cat).map(c => [c.id, c.nome]) : [], UI.catB?.sub || "", "Subcategoria…")}</select><select class="in" id="osxBCtl" aria-label="Controle">${opts(CONTROLE, UI.catB?.ctl || "", "Controle: manter")}</select><button class="btn primary" data-a="osxCatApply">Classificar selecionados (${sel.size})</button></div>` : ""}
+    <div class="tbwrap"><table class="tb"><thead><tr>${ed ? `<th><input type="checkbox" data-c="osxCatAll" aria-label="Marcar todos" ${sel.size === pend.length ? "checked" : ""}></th>` : ""}<th>Código</th><th>Nome</th><th>Tipo</th><th>Un.</th><th>Estoque</th><th>Sugestão</th></tr></thead><tbody>
+    ${pend.sort((a, b) => (a.codigo || "").localeCompare(b.codigo || "")).map(i => { const sg = suggestCat(i); return `<tr>${ed ? `<td><input type="checkbox" data-c="osxCatPick" data-id="${esc(i.id)}" ${sel.has(i.id) ? "checked" : ""} aria-label="Selecionar ${esc(i.nome)}"></td>` : ""}<td>${esc(i.codigo || "")}</td><td>${esc(i.nome)}</td><td>${esc(label(ITEM_TYPES, i.tipo))}</td><td>${esc(i.unidade || "")}</td><td>${i.controlaEstoque ? fmtQ(stockOf(i.id).fis) : "—"}</td><td>${sg ? `<span class="muted">${esc(catName(sg.cat))}${sg.sub ? " › " + esc(catName(sg.sub)) : ""}</span>` : ""}</td></tr>`; }).join("")}
+    </tbody></table></div>`;
+  }
+  if (tab === "relatorio") {
+    const since = addDays(todayISO(), -90), rows = [...catsTop(true).map(c => ({ c, its: live(S.items).filter(i => i.catId === c.id) })), { c: { id: "__sem", nome: "Sem categoria" }, its: live(S.items).filter(i => !i.catId) }];
+    const cons = {}; S.moves.filter(m => m.origem?.tipo === "os" && m.data >= since && !m.estornoDe && !isReversed(m.id)).forEach(m => (m.linhas || []).forEach(l => { const q = (m.tipo === "saida" ? 1 : m.tipo === "devolucao" ? -1 : 0) * num(l.qtd); cons[l.itemId] = (cons[l.itemId] || 0) + q * num(l.custoUnit); }));
+    return head + `<div class="tbwrap"><table class="tb"><thead><tr><th>Categoria</th><th class="num">Itens</th><th class="num">Com estoque</th><th class="num">Valor em estoque</th><th class="num">Abaixo do mínimo</th><th class="num">Consumo em O.S. (90 dias)</th></tr></thead><tbody>
+    ${rows.filter(r => r.its.length || r.c.id !== "__sem").map(({ c, its }) => { const st = its.filter(i => i.controlaEstoque), val = st.reduce((t, i) => { const s2 = stockOf(i.id); return t + s2.fis * s2.cm; }, 0), low = st.filter(i => num(i.estMin) && stockOf(i.id).fis < num(i.estMin)).length, co = its.reduce((t, i) => t + (cons[i.id] || 0), 0);
+      return `<tr><td><b>${esc(c.nome)}</b>${c.ativo === false ? ` <span class="chip">inativa</span>` : ""}</td><td class="num">${its.length}</td><td class="num">${st.length}</td><td class="num">${W.level("estoque") >= 1 ? brl(val) : "—"}</td><td class="num ${low ? "neg" : ""}">${low}</td><td class="num">${W.level("estoque") >= 1 ? brl(co) : "—"}</td></tr>`; }).join("")}
+    </tbody></table></div><div class="muted">Valores pelo custo médio do estoque; consumo = saídas − devoluções lançadas com origem em O.S.</div>`;
+  }
+  if (!tops.length) return head + emptyBox(ed ? "Nenhuma categoria. Use \"Criar classificação sugerida\" para cadastrar as 10 categorias padrão (elétrica, pesagem, pneumática, hidráulica, mecânica, aço, fixação, consumíveis, ferramentas e EPI) e ajuste depois." : "Nenhuma categoria cadastrada.");
+  const cnt = id => live(S.items).filter(i => i.catId === id || i.subcatId === id).length;
+  return head + `<div class="osx-cats">${tops.map(c => `<section class="sec ${c.ativo === false ? "osx-off" : ""}"><h2>${esc(c.nome)}<small class="muted"> · ${cnt(c.id)} item(ns)</small>${c.ativo === false ? ` <span class="chip">inativa</span>` : ""}<span class="sp"></span>${ed ? `<button class="btn sm ghost" data-a="osxCatEdit" data-id="${esc(c.id)}">Renomear</button><button class="btn sm ghost" data-a="osxCatToggle" data-id="${esc(c.id)}">${c.ativo === false ? "Reativar" : "Inativar"}</button><button class="btn sm" data-a="osxCatNew" data-id="${esc(c.id)}">${ic("plus")}Subcategoria</button>` : ""}</h2>
+    <div class="osx-subs">${subsOf(c.id, true).map(s2 => `<span class="osx-sub ${s2.ativo === false ? "osx-off" : ""}">${esc(s2.nome)} <small class="muted">${cnt(s2.id)}</small>${ed ? `<button type="button" class="link-btn" data-a="osxCatEdit" data-id="${esc(s2.id)}" aria-label="Renomear ${esc(s2.nome)}">✎</button><button type="button" class="link-btn" data-a="osxCatToggle" data-id="${esc(s2.id)}">${s2.ativo === false ? "reativar" : "inativar"}</button>` : ""}</span>`).join("") || `<span class="muted">Sem subcategorias.</span>`}</div></section>`).join("")}</div>
+  <div class="muted">Categorias não são excluídas: inativadas, deixam de aparecer para novas classificações, mas continuam nos itens e relatórios antigos. As alterações ficam no histórico (auditoria do servidor).</div>`;
+}
+// sugestão por palavra-chave no nome do item (só sugestão; a classificação é feita pelo usuário)
+function suggestCat(i) {
+  const t = slugify(`${i.nome} ${i.descricao || ""}`), K = [["cabo", "Elétrica e automação", "Cabos"], ["borne", "Elétrica e automação", "Bornes"], ["disjuntor", "Elétrica e automação", "Proteção"], ["contator", "Elétrica e automação", "Comando"], ["rele", "Elétrica e automação", "Comando"], ["sensor", "Elétrica e automação", "Sensores"], ["fonte", "Elétrica e automação", "Fontes"], ["clp", "Elétrica e automação", "CLPs e IHMs"], ["ihm", "Elétrica e automação", "CLPs e IHMs"], ["celula", "Pesagem e instrumentação", "Células de carga"], ["indicador", "Pesagem e instrumentação", "Indicadores"], ["juncao", "Pesagem e instrumentação", "Caixas de junção"], ["cilindro", "Pneumática", "Cilindros"], ["mangueira", "Hidráulica", "Mangueiras"], ["bomba", "Hidráulica", "Bombas"], ["rolamento", "Mecânica e transmissão", "Rolamentos"], ["mancal", "Mecânica e transmissão", "Mancais"], ["correia", "Mecânica e transmissão", "Correias"], ["rolete", "Mecânica e transmissão", "Roletes"], ["redutor", "Mecânica e transmissão", "Redutores e motorredutores"], ["chapa", "Aço e fabricação", "Chapas"], ["tubo", "Aço e fabricação", "Tubos"], ["perfil", "Aço e fabricação", "Perfis"], ["barra", "Aço e fabricação", "Barras"], ["parafuso", "Fixação e montagem", "Parafusos"], ["porca", "Fixação e montagem", "Porcas"], ["arruela", "Fixação e montagem", "Arruelas"], ["chumbador", "Fixação e montagem", "Chumbadores"], ["eletrodo", "Consumíveis", "Soldagem"], ["solda", "Consumíveis", "Soldagem"], ["disco", "Consumíveis", "Abrasivos"], ["graxa", "Consumíveis", "Lubrificação"], ["oleo", "Consumíveis", "Lubrificação"], ["tinta", "Consumíveis", "Pintura"], ["luva", "Segurança e EPI", "EPI"], ["capacete", "Segurança e EPI", "EPI"], ["oculos", "Segurança e EPI", "EPI"]];
+  for (const [k, c, s2] of K) if (t.includes(k)) { const cid = "cat-" + slugify(c), sid = cid + "--" + slugify(s2); if (byId("itemCats", cid)) return { cat: cid, sub: byId("itemCats", sid) ? sid : "" }; }
+  return null;
+}
+function catModal(id, paiId) {
+  const c = id && byId("itemCats", id);
+  modal({ title: c ? "Renomear" : paiId ? `Nova subcategoria em ${esc(catName(paiId))}` : "Nova categoria", ok: "Salvar", body: fIn("nome", "Nome", c?.nome || ""),
+    onSubmit: f => { const nome = f.nome.trim(); if (!nome) { toast("Informe o nome."); return false; }
+      const pai = c ? c.paiId || "" : paiId || "", dup = catsAll().find(x => x.id !== id && (x.paiId || "") === pai && lc(x.nome) === lc(nome)); if (dup) { toast("Já existe com este nome."); return false; }
+      if (c) mut("itemCats", c.id, n => { n.nome = nome; }, `Renomeada de "${c.nome}" para "${nome}"`);
+      else { const nid = pai ? pai + "--" + slugify(nome) : "cat-" + slugify(nome); if (byId("itemCats", nid)) { toast("Já existe com este nome."); return false; } Store.put("itemCats", { id: nid, nome, paiId: pai, ativo: true, ordem: pai ? 0 : catsTop(true).length + 1, createdAt: nowISO(), criadoPor: me(), history: [{ at: nowISO(), text: "Criada" }] }); }
+      toast("Salvo."); } });
+}
+
 /* ---------------- integração com o app ---------------- */
-HASH.atividades = "atividades"; DETAIL.atv = "atv-";
+HASH.atividades = "atividades"; DETAIL.atv = "atv-"; HASH.categorias = "categorias";
+const insertAt = (h, marker, html, after) => { const i = h.indexOf(marker); return i < 0 ? h : after ? h.slice(0, i + marker.length) + html + h.slice(i + marker.length) : h.slice(0, i) + html + h.slice(i); };
 const _viewHTML = viewHTML;
 viewHTML = function () {
   if (UI.view === "atividades") return vQuadro();
   if (UI.view === "atv") return vAtv();
-  let h = _viewHTML();
-  if (UI.view === "os-det" && isMgr()) { const o = byId("sos", UI.id); if (o) { const i = h.indexOf("<fieldset"); const sec = osSection(o); h = i >= 0 ? h.slice(0, i) + sec + h.slice(i) : h + sec; } }
-  if (UI.view === "os" && isMgr()) h = h.replace(`<button class="btn primary" data-a="newOS">`, `<button class="btn" data-a="nav" data-v="atividades">Quadro de atividades</button><button class="btn primary" data-a="newOS">`);
+  if (UI.view === "categorias") return vCats();
+  let h;
+  if (UI.view === "os" && isMgr()) {
+    // lista de O.S.: filtro por responsável, responsável abaixo do número e aviso das O.S. sem responsável
+    const R = UI.osResp || "", keep = S.sos;
+    try { if (R) S.sos = keep.filter(o => o.deletedAt || (R === "__sem" ? !osResp(o) : R === "__rasc" ? o.rascunho : osResp(o) === R)); h = _viewHTML(); } finally { S.sos = keep; }
+    const people = [...new Set(live(S.sos).map(osResp).filter(Boolean))].map(e => [e, nameOf(e)]).sort((a, b) => a[1].localeCompare(b[1], "pt-BR"));
+    h = insertAt(h, `<select class="in" data-c="osFilter"`, `<select class="in" data-c="osxOsResp" style="width:auto" aria-label="Responsável pela O.S.">${opts([["__sem", "Sem responsável"], ["__rasc", "Rascunhos"], ...people], R, "Todos os responsáveis")}</select>`);
+    live(S.sos).forEach(o => { const a = `data-a="openOS" data-id="${o.id}" style="color:var(--ink);font-weight:500">${esc(o.numero)}</a>`; h = h.replace(a, a + `<div class="muted" style="font-size:12px">${osResp(o) ? esc(nameOf(o.responsavel)) : `<span class="osx-warn">sem responsável</span>`}${o.rascunho ? " · rascunho" : ""}</div>`); });
+    const sem = live(S.sos).filter(osNeedsResp).length;
+    if (sem) h = insertAt(h, `<div class="toolbar">`, `<div class="banner osx-warnbox">${sem} O.S. em aberto sem responsável. <button type="button" class="btn sm" data-a="osxOsRespF" data-v="__sem">Mostrar</button></div>`);
+    h = h.replace(`<button class="btn primary" data-a="newOS">`, `<button class="btn" data-a="nav" data-v="atividades">Quadro de atividades</button><button class="btn primary" data-a="newOS">`);
+    return h;
+  }
+  if (UI.view === "catalogo" && catFilterOn()) h = withItems(itemInCat, () => _viewHTML());
+  else if (UI.view === "estoque" && catFilterOn()) { const keepM = S.moves; try { h = withItems(itemInCat, () => { if ((UI.stockTab || "saldos") === "movimentos") { const ids = new Set(live(S.items).filter(itemInCat).map(i => i.id)); S.moves = keepM.filter(m => (m.linhas || []).some(l => ids.has(l.itemId))); } return _viewHTML(); }); } finally { S.moves = keepM; } }
+  else h = _viewHTML();
+  if (UI.view === "catalogo" || UI.view === "estoque") { const bar = catFilterBar(UI.view); h = UI.view === "estoque" ? insertAt(h, `<div class="tabs">`, bar) : insertAt(h, `<div class="tbwrap">`, bar) === h ? insertAt(h, `<div class="panel empty">`, bar) : insertAt(h, `<div class="tbwrap">`, bar); }
+  if (UI.view === "catalogo") live(S.items).forEach(i => { if (!i.catId) return; const a = `data-a="openItem" data-id="${i.id}" style="color:var(--ink);font-weight:500">${esc(i.nome)}</a>`; h = h.replace(a, a + `<div class="muted" style="font-size:12px">${esc(catPath(i))}</div>`); });
+  if (UI.view === "os-det") { const o = byId("sos", UI.id); if (o) {
+    h = insertAt(h, `<span class="chip" style="max-width:none">`, `<span class="chip osx-respchip ${osResp(o) ? "" : "osx-warn"}" style="max-width:none">👤 ${osResp(o) ? esc(nameOf(o.responsavel)) : "Sem responsável"}${o.rascunho ? " · rascunho" : ""}</span>`);
+    if (isMgr()) { const i = h.indexOf("<fieldset"); const sec = osSection(o); h = i >= 0 ? h.slice(0, i) + sec + h.slice(i) : h + sec; } } }
   return h;
 };
+// cadastro do item: categoria, subcategoria e tipo de controle
+if (typeof itemDrawer === "function") { const _id = itemDrawer; itemDrawer = function (i) { const h = _id(i), ed = W.level("catalogo") >= 2 ? "" : "disabled";
+  const blk = `<div class="grid2 osx-itemcat"><label class="f">Categoria<select class="in" data-c="osxItemCat" data-k="catId" ${ed}>${opts(catsTop().concat(i.catId && byId("itemCats", i.catId)?.ativo === false ? [byId("itemCats", i.catId)] : []).map(c => [c.id, c.nome]), i.catId || "", "A classificar")}</select></label>
+    <label class="f">Subcategoria<select class="in" data-c="osxItemCat" data-k="subcatId" ${ed} ${i.catId ? "" : "disabled"}>${opts(i.catId ? subsOf(i.catId).map(c => [c.id, c.nome]) : [], i.subcatId || "", "—")}</select></label>
+    <label class="f">Tipo de controle no estoque<select class="in" data-c="osxItemCat" data-k="controle" ${ed}>${opts(CONTROLE, i.controle || "", "Não definido")}</select></label></div>`;
+  return insertAt(h, `<label class="f">Descrição<textarea`, blk); }; }
 // "Nova OS" sem equipamento abre o formulário completo (campo, galpão, Munck e O.S. interna)
 const _newOS = A.newOS; A.newOS = (d, ...r) => d && d.asset ? _newOS(d, ...r) : newOSModal();
 // custos da O.S. passam a incluir despesas e horas registradas na execução
@@ -782,9 +1119,18 @@ render = function () {
       const first = nav.querySelector('[data-v="painel"]');
       if (first) first.insertAdjacentHTML("afterend", b); else nav.insertAdjacentHTML("afterbegin", b);
     }
-    if (!W._osxLanding && W.ready && W.me) { W._osxLanding = true; if (UI.view === "painel" && !isMgr() && W.level("financeiro") < 1) { setView("atividades"); return; } refreshAssignees(); }
+    if (nav && !nav.querySelector('[data-v="categorias"]') && (W.level("catalogo") >= 1 || W.level("estoque") >= 1)) {
+      const anchor = nav.querySelector('[data-v="estoque"]') || nav.querySelector('[data-v="catalogo"]'), n = unclassified().length;
+      const b = `<button class="${UI.view === "categorias" ? "on" : ""}" data-a="nav" data-v="categorias">${ic("box")}<span>Categorias de itens</span>${n && W.level("catalogo") >= 2 ? `<span class="cnt">${n}</span>` : ""}</button>`;
+      if (anchor) anchor.insertAdjacentHTML("afterend", b);
+    }
+    if (!W._osxLanding && W.ready && W.me) { W._osxLanding = true; refreshAssignees(); refreshStaged().then(() => { if (W._osxStaged?.size) render(); });
+      const deep = /^#(atv-|atividades)/.test(location.hash || "");
+      if (deep && UI.view !== "atv" && /^#atv-/.test(location.hash)) { setView("atv", decodeURIComponent(location.hash.slice(5))); return; }
+      if (UI.view === "painel" && !deep && !isMgr() && W.level("financeiro") < 1) { setView("atividades"); return; } }
   } catch (e) { console.error(e); }
   setTimeout(loadThumbs, 30);
 };
+window.addEventListener("resize", () => { if (UI.view === "atividades" && UI.oqSel) { clearTimeout(W._osxRz); W._osxRz = setTimeout(() => { if (!wide()) { const id = UI.oqSel; UI.oqSel = null; setView("atv", id); } else render(); }, 250); } });
 if (W.ready) render();
 })();
