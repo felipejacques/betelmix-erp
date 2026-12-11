@@ -93,4 +93,63 @@ button.link-btn{background:none;border:0;padding:0;font:inherit;color:var(--acce
   .wu-mtable th:nth-child(n+2),.wu-mtable td:nth-child(n+2){text-align:center}
   .in,select.in,textarea.in{font-size:16px}  /* evita zoom automático no iPhone */
   .drawer{width:100% !important}
+
+  /* espaço geral */
+  #content,.content{padding-left:12px !important;padding-right:12px !important}
+  .ph h1,.dx-head h1{font-size:22px !important;line-height:1.2}
+  .ph .btn,.sec .btn{min-height:38px}
+  .sec > div[style*="display:flex"],.sec .row{flex-wrap:wrap !important}
+
+  /* tabelas viram cartões (Financeiro, Orçamentos, Vendas, Clientes, Documentos, Usuários...) */
+  .tbwrap:has(> table.mcards){overflow:visible;border:0;background:none}
+  table.mcards,table.mcards tbody,table.mcards tr,table.mcards td{display:block;width:auto !important}
+  table.mcards thead{display:none}
+  table.mcards tr{border:1px solid var(--line);border-radius:12px;background:var(--surface);margin:0 0 10px;padding:8px 12px;box-shadow:none}
+  table.mcards tr:hover{background:var(--surface)}
+  table.mcards td{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:5px 0 !important;border:0 !important;text-align:right !important;white-space:normal !important;min-height:0;font-size:14px}
+  table.mcards td::before{content:attr(data-label);flex:0 0 auto;max-width:42%;text-align:left;font-size:11.5px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--muted)}
+  table.mcards td > *{min-width:0}
+  table.mcards td.m-empty{display:none}
+  table.mcards td:first-child{border-bottom:1px solid var(--line) !important;padding-bottom:8px !important;margin-bottom:4px}
+  table.mcards td.m-full::before,table.mcards td.m-act::before{display:none}
+  table.mcards td.m-act{justify-content:flex-start;flex-wrap:wrap;gap:6px;padding-top:9px !important;margin-top:4px;border-top:1px solid var(--line) !important;text-align:left !important}
+  table.mcards td.m-act .btn{min-height:36px;flex:1 1 auto}
+  table.mcards td.m-act .icon-btn{min-width:38px;min-height:36px}
+  table.mcards td.num{font-weight:700;font-variant-numeric:tabular-nums}
+  table.mcards td small,table.mcards td .muted{display:block}
+  table.mcards td:first-child{flex-direction:row;align-items:center}
+  table.mcards td:first-child > small{margin-left:auto}
+  /* Financeiro: valor em destaque */
+  table.fin-table.mcards td.num:nth-child(6){font-size:16px}
+
+  /* Painel: alertas em 3 linhas (situação e valor / descrição / botões) */
+  .dxa-main{flex-wrap:wrap !important;gap:6px 8px !important;align-items:center}
+  .dxa-main .dx-badge{order:1}
+  .dxa-main .dxa-dir{order:2}
+  .dxa-main .dxa-amt{order:3;margin-left:auto;font-size:16px}
+  .dxa-main .dx-alink{order:4;flex:1 1 100% !important;min-width:0;max-width:100%}
+  .dxa-main .dx-alink .dxa-title{white-space:normal !important;overflow:visible !important;display:block}
+  .dxa-main .dx-alink small{white-space:normal !important}
+  .dxa-main .dxa-pay{order:5;flex:1 1 auto;min-height:36px}
+  .dxa-main .dx-aact{order:6;display:flex;gap:6px;margin-left:auto}
+  .dxa-main .dx-aact .btn{min-height:36px}
+  /* Painel: filtros de período roláveis, gráficos em uma coluna */
+  .seg{max-width:100%;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .seg::-webkit-scrollbar{display:none}
+  .seg > button{flex:none}
+  .cgrid{grid-template-columns:1fr !important}
+  .chartbox{min-height:220px}
+
+  /* Tarefas: cabeçalho, filtros compactos e colunas que encaixam na tela */
+  .as-head{flex-wrap:wrap;gap:8px}
+  .as-htitle{min-width:0;flex:1 1 100%}
+  .as-boardsel{max-width:100%;font-size:20px}
+  .as-toolbar{display:grid !important;grid-template-columns:1fr 1fr;gap:6px !important}
+  .as-toolbar > *{min-width:0;width:100% !important}
+  .as-toolbar > .btn.primary,.as-toolbar > input{grid-column:1 / -1}
+  .as-board{grid-auto-columns:86vw !important;scroll-snap-type:x mandatory;scroll-padding:0 12px}
+  .as-col{scroll-snap-align:start;width:auto !important;min-width:0 !important}
+
+  /* Configurações: botões quebram linha */
+  .sec .btn.sm{white-space:normal}
 }

@@ -491,7 +491,36 @@ function afterRender() {
   if (UI.view === "painel" && isAdmin() && W.meta.rev === 0 && W.status === "ok") {
     document.getElementById("content")?.insertAdjacentHTML("afterbegin", `<div class="banner web-setup"><b>O servidor ainda não tem dados.</b><span>Importe o arquivo dados.json do app do Windows para trazer tudo o que já existe, ou comece do zero.</span><span class="sp"></span><button class="btn primary sm" data-a="webImport">Importar dados do app Windows</button><button class="btn sm" data-a="webStartEmpty">Começar sem dados</button></div>`);
   }
+  mobileTables();
   updatePill();
+}
+
+/* No celular, as tabelas da tela principal viram cartões (CSS em web.css, classe .mcards).
+   Aqui cada célula recebe o nome da coluna (data-label), e células vazias ("—") são marcadas para sumir no cartão. */
+let mtObs = null, mtTimer = 0;
+function watchMobileTables() {
+  const c = document.getElementById("content");
+  if (!c || mtObs) return;
+  mtObs = new MutationObserver(() => { clearTimeout(mtTimer); mtTimer = setTimeout(() => mobileTables(), 60); });
+  mtObs.observe(c, { childList: true, subtree: true });
+}
+function mobileTables(root) {
+  watchMobileTables();
+  (root || document.getElementById("content") || document).querySelectorAll(".tbwrap > table.tb").forEach(t => {
+    if (t.classList.contains("wu-mtable")) return;          // matriz de permissões continua como tabela
+    const heads = [...t.querySelectorAll("thead th")].map(th => th.textContent.replace(/[↑↓▲▼]/g, "").replace(/\s+/g, " ").trim());
+    if (!heads.length) return;
+    t.classList.add("mcards");
+    t.querySelectorAll("tbody tr").forEach(tr => {
+      [...tr.children].forEach((td, i) => {
+        const h = heads[i] || "";
+        if (h) td.setAttribute("data-label", h); else td.classList.add("m-full");
+        if (/^(ações|acoes)$/i.test(h) || td.querySelector(":scope > .btn, :scope > .icon-btn")) td.classList.add("m-act");
+        const txt = td.textContent.trim();
+        td.classList.toggle("m-empty", txt === "—" || txt === "-" || (txt === "" && !td.querySelector("button,input,select,img,svg")));
+      });
+    });
+  });
 }
 
 function cloudCard() {
