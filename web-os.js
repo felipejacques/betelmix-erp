@@ -1105,6 +1105,38 @@ if (typeof itemDrawer === "function") { const _id = itemDrawer; itemDrawer = fun
   return insertAt(h, `<label class="f">Descrição<textarea`, blk); }; }
 // "Nova OS" sem equipamento abre o formulário completo (campo, galpão, Munck e O.S. interna)
 const _newOS = A.newOS; A.newOS = (d, ...r) => d && d.asset ? _newOS(d, ...r) : newOSModal();
+// Faturar a O.S. exige o título a receber no Financeiro: sem recebível, a O.S. não fica "faturada"
+const osRecebiveis = o => live(S.finance).filter(x => x.reference === `os:${o.id}` && x.type === "entrada" && finStatus(x) !== "cancelado");
+A.osInvoice = d => {
+  const o = byId("sos", d.id); if (!o) return;
+  if (o.tipo === "garantia") return toast("OS de garantia não é faturada.");
+  const total = r2(num(o.valorCobrado)); if (!(total > 0)) return toast("Informe o valor a faturar.");
+  const ja = r2(osRecebiveis(o).reduce((t, x) => t + num(x.amount), 0)), falta = r2(total - ja);
+  const marcar = n => mut("sos", o.id, x => { x.status = "faturada"; x.faturadoEm = todayISO(); x.faturadoPor = me(); }, `Faturada por ${brl(total)}${n ? `; ${n} título(s) a receber gerado(s)` : `; recebível já registrado (${brl(ja)})`}`);
+  if (falta <= 0.009) return confirmBox(`Faturar ${esc(o.numero)} por ${brl(total)}? O título a receber já está no Financeiro (${brl(ja)}).`, () => { marcar(0); toast(`${o.numero} faturada.`); }, "Faturar");
+  if (W.level("financeiro") < 2) return toast(`Para faturar, o título a receber de ${brl(falta)} precisa ser lançado no Financeiro. Peça a quem tem o módulo Financeiro em "editar".`);
+  const venc0 = addDays(todayISO(), 30);
+  modal({ title: `Faturar ${esc(o.numero)}`, ok: "Gerar título(s) e faturar",
+    body: `<div class="muted">Valor a faturar ${brl(total)}${ja ? `; já lançado no Financeiro ${brl(ja)}` : ""}. Serão gerados os títulos a receber de <b>${brl(falta)}</b>, ligados a esta O.S.</div>
+      <div class="osx-g2">${fIn("parcelas", "Parcelas", "1", "number", 'min="1" max="24" step="1" inputmode="numeric"')}${fIn("venc", "1º vencimento", venc0, "date")}</div>
+      <div class="osx-g2">${fIn("intervalo", "Dias entre parcelas", "30", "number", 'min="1" step="1" inputmode="numeric"')}${fSel("method", "Forma de pagamento", FIN_METHODS, "Boleto")}</div>
+      <div class="osx-g2">${fIn("document", "Nº documento / NF", "")}${typeof costCenterField === "function" ? costCenterField("costCenter", "Centro de custo", "Manutenção") : fIn("costCenter", "Centro de custo", "Manutenção")}</div>
+      <div id="osxParc" class="muted"></div>`,
+    onSubmit: f => {
+      const n = Math.max(1, Math.min(24, Math.round(num(f.parcelas) || 1))), dias = Math.max(1, Math.round(num(f.intervalo) || 30));
+      if (!f.venc) { toast("Informe o 1º vencimento."); return false; }
+      const base = Math.floor(falta / n * 100) / 100, cli = partnerName(o.partnerId) || clientName(o), T = nowISO();
+      for (let i = 0; i < n; i++) {
+        const amount = i === n - 1 ? r2(falta - base * (n - 1)) : base;
+        Store.put("finance", { id: uid(), type: "entrada", status: "pendente", description: `Recebível da OS ${o.numero}${n > 1 ? ` (parcela ${i + 1}/${n})` : ""}`, counterparty: cli, category: "Receita", costCenter: String(f.costCenter || "").trim(), amount, dueDate: addDays(f.venc, i * dias), paidAmount: 0, paidDate: "", method: f.method, document: String(f.document || "").trim(), reference: `os:${o.id}`, notes: `Gerado ao faturar a ${o.numero}`, kind: "lancamento", createdAt: T });
+      }
+      marcar(n); toast(`${o.numero} faturada: ${n} título(s) a receber de ${brl(falta)} no Financeiro.`);
+    } });
+  const form = document.getElementById("mform"); if (!form) return;
+  const prev = () => { const n = Math.max(1, Math.min(24, Math.round(num(form.elements.parcelas.value) || 1))), dias = Math.max(1, Math.round(num(form.elements.intervalo.value) || 30)), base = Math.floor(falta / n * 100) / 100, v = form.elements.venc.value;
+    document.getElementById("osxParc").innerHTML = v ? Array.from({ length: n }, (_, i) => `${i + 1}ª: ${brl(i === n - 1 ? r2(falta - base * (n - 1)) : base)} em ${fmt(addDays(v, i * dias))}`).join("<br>") : ""; };
+  form.addEventListener("input", prev); prev();
+};
 // custos da O.S. passam a incluir despesas e horas registradas na execução
 if (typeof osCosts === "function") { const _oc = osCosts; osCosts = function (o) { const c = _oc(o), L = atvsOf(o.id), dep = L.reduce((t, a) => t + despTotal(a), 0), h = L.reduce((t, a) => t + execMin(a), 0) / 60, mo = h * num(S.settings.custoHora); return { ...c, dep: r2(c.dep + dep), mo: r2(c.mo + mo), horas: r2(c.horas + h), total: r2(c.total + dep + mo) }; }; }
 
