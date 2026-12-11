@@ -1,8 +1,8 @@
 /* BetelMIX MyFlow ERP — service worker: guarda o app no aparelho para abrir sem internet.
  * A versão é trocada a cada montagem (montar-site.ps1), o que instala a atualização. */
-const VERSION = "8ef4bf3cb446";
+const VERSION = "32c7a86f813b";
 const CACHE = "betelmix-erp-" + VERSION;
-const SHELL = ["./","./app-icon.png","./app-icon.svg","./config.js","./index.html","./manifest.webmanifest","./privacidade.html","./web-layer.js","./web.css","./assets/chart.umd.js","./assets/jspdf.plugin.autotable.min.js","./assets/jspdf.umd.min.js","./assets/fonts/instrument-sans-400.ttf","./assets/fonts/instrument-sans-500.ttf","./assets/fonts/instrument-sans-600.ttf","./assets/fonts/instrument-sans-700.ttf","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png"];
+const SHELL = ["./","./app-icon.png","./app-icon.svg","./config.js","./index.html","./manifest.webmanifest","./privacidade.html","./web-layer.js","./web-os.js","./web.css","./assets/chart.umd.js","./assets/jspdf.plugin.autotable.min.js","./assets/jspdf.umd.min.js","./assets/fonts/instrument-sans-400.ttf","./assets/fonts/instrument-sans-500.ttf","./assets/fonts/instrument-sans-600.ttf","./assets/fonts/instrument-sans-700.ttf","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png"];
 
 // Na instalação, cada arquivo é baixado novo do servidor: "?v=" + versão evita a cópia antiga do CDN
 // e cache:"reload" evita a do navegador. Sem isso, uma atualização podia guardar arquivos da versão anterior.

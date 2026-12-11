@@ -10,9 +10,11 @@ const API = String(CFG.apiUrl || "").trim();
 const MAX_UPLOAD_MB = Number(CFG.maxUploadMb || 20);
 const DEVICE_ONLY_SETTINGS = ["theme", "taskSort"];
 const MASS_DELETE_LIMIT = 25;
+// coleções da execução de O.S. (atividades e assinaturas) que só existem na versão web
+for (const c of ["osAtv", "osAss"]) { if (!COLLS.includes(c)) COLLS.push(c); if (!S[c]) S[c] = []; }
 
 /* ---------- espelho das regras do servidor (Code.gs) ---------- */
-const MODULE_COLLS = { financeiro:["finance"], relatorios:[], crm:["opps"], parceiros:["partners"], orcamentos:["quotes"], vendas:["sales"], projetos:["projects"], tarefas:["tasks","taskRules","boards"], catalogo:["items"], os:["sos"], ativos:["assets"], documentos:["docs"], fabricacao:["mos"], compras:["prs","pos"], estoque:["moves"], ajustes:["settings"] };
+const MODULE_COLLS = { financeiro:["finance"], relatorios:[], crm:["opps"], parceiros:["partners"], orcamentos:["quotes"], vendas:["sales"], projetos:["projects"], tarefas:["tasks","taskRules","boards"], catalogo:["items"], os:["sos","osAtv","osAss"], ativos:["assets"], documentos:["docs"], fabricacao:["mos"], compras:["prs","pos"], estoque:["moves"], ajustes:["settings"] };
 const MODULE_LABELS = { financeiro:"Financeiro", relatorios:"Relatórios", crm:"CRM", parceiros:"Clientes e fornecedores", orcamentos:"Orçamentos", vendas:"Vendas e contratos", projetos:"Projetos", tarefas:"Tarefas", catalogo:"Produtos e serviços", os:"Ordens de serviço", ativos:"Ativos e manutenção", documentos:"Documentos", fabricacao:"Ordens de fabricação", compras:"Compras", estoque:"Estoque", ajustes:"Configurações" };
 const ACTION_LABELS = { excluir:"Excluir, mover para a lixeira e restaurar", baixa:"Dar baixa financeira (pagar e receber)", folha:"Ver e lançar folha de pagamento e salários", exportar:"Exportar PDF, CSV e backup" };
 const SHARED_WRITE = ["alertStates"];
@@ -32,7 +34,7 @@ const can = a => isAdmin() || !!W.me?.actions?.[a];
 const pending = () => Object.keys(W.outbox).length;
 const collModule = c => { for (const m in MODULE_COLLS) if (MODULE_COLLS[m].includes(c)) return m; return c === "employees" ? "financeiro" : null; };
 const docKind = r => String(r?.reference || "").split(":")[0];
-const docModule = r => ({ finance:"financeiro", payroll:"financeiro", task:"tarefas", os:"os", po:"compras", pr:"compras", sale:"vendas", quote:"orcamentos", project:"projetos", asset:"ativos", of:"fabricacao", mo:"fabricacao", opp:"crm", partner:"parceiros", item:"catalogo" })[docKind(r)] || "documentos";
+const docModule = r => ({ finance:"financeiro", payroll:"financeiro", task:"tarefas", os:"os", osatv:"os", po:"compras", pr:"compras", sale:"vendas", quote:"orcamentos", project:"projetos", asset:"ativos", of:"fabricacao", mo:"fabricacao", opp:"crm", partner:"parceiros", item:"catalogo" })[docKind(r)] || "documentos";
 const syncedSettings = o => { const r = { ...(o || {}) }; DEVICE_ONLY_SETTINGS.forEach(k => delete r[k]); delete r.id; delete r.updatedAt; return r; };
 const sameIgnoringStamp = (a, b) => { if (!a || !b) return a === b; const x = { ...a }, y = { ...b }; delete x.updatedAt; delete y.updatedAt; return JSON.stringify(x) === JSON.stringify(y); };
 function err(code, msg) { const e = new Error(msg); e.code = code; return e; }
@@ -42,6 +44,7 @@ function denyToast(msg) { if (W.quiet) return; if (Date.now() - lastDeny < 2500)
 /* espelho de checkWrite_ do servidor: evita a alteração local já na interface */
 function clientCheck(c, oldRec, newRec) {
   if (!W.me) return "Entre com a sua conta para alterar dados.";
+  if (W.osCheck) { const r = W.osCheck(c, oldRec, newRec); if (r !== undefined) return r; }   // regras das O.S. (web-os.js)
   if (isAdmin()) return null;
   if (c === "settings") {
     if (level("ajustes") >= 2) return null;
@@ -716,5 +719,7 @@ async function boot() {
   W.me = W.session.me;
   startApp();
 }
+// usado por web-os.js (execução de O.S.)
+Object.assign(W, { api, queueUpload, openDoc, detect, persistSoon, IDB, b64ToBlob, blobToB64, level, can, isAdmin, sync: Sync, clientCheck });
 boot();
 })();
