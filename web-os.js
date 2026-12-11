@@ -1092,7 +1092,11 @@ viewHTML = function () {
   else h = _viewHTML();
   if (UI.view === "catalogo" || UI.view === "estoque") { const bar = catFilterBar(UI.view); h = UI.view === "estoque" ? insertAt(h, `<div class="tabs">`, bar) : insertAt(h, `<div class="tbwrap">`, bar) === h ? insertAt(h, `<div class="panel empty">`, bar) : insertAt(h, `<div class="tbwrap">`, bar); }
   if (UI.view === "catalogo") live(S.items).forEach(i => { if (!i.catId) return; const a = `data-a="openItem" data-id="${i.id}" style="color:var(--ink);font-weight:500">${esc(i.nome)}</a>`; h = h.replace(a, a + `<div class="muted" style="font-size:12px">${esc(catPath(i))}</div>`); });
+  if (UI.view === "venda" && isMgr()) { const sv = byId("sales", UI.id); if (sv && sv.tipoOrigem !== "fabricacao") {
+    if (isEd() && sv.status !== "cancelada") h = insertAt(h, `<button class="btn sm" data-a="financeFromSale"`, `<button class="btn sm primary" data-a="osxSaleOS" data-id="${esc(sv.id)}">Gerar O.S.</button>`);
+    h = insertAt(h, `<section class="sec"><h2>Plano de parcelas`, saleOSSection(sv)); } }
   if (UI.view === "os-det") { const o = byId("sos", UI.id); if (o) {
+    if (o.saleId) h = insertAt(h, `<span class="chip" style="max-width:none">`, byId("sales", o.saleId) ? `<a href="#" class="chip" data-a="openSale" data-id="${esc(o.saleId)}">Venda ${esc(o.saleNumero || "")}${o.faturamento === "os" ? "" : " · faturada pela venda"}</a>` : `<span class="chip">Venda ${esc(o.saleNumero || "")}${o.faturamento === "os" ? "" : " · faturada pela venda"}</span>`);
     h = insertAt(h, `<span class="chip" style="max-width:none">`, `<span class="chip osx-respchip ${osResp(o) ? "" : "osx-warn"}" style="max-width:none">👤 ${osResp(o) ? esc(nameOf(o.responsavel)) : "Sem responsável"}${o.rascunho ? " · rascunho" : ""}</span>`);
     if (isMgr()) { const i = h.indexOf("<fieldset"); const sec = osSection(o); h = i >= 0 ? h.slice(0, i) + sec + h.slice(i) : h + sec; } } }
   return h;
@@ -1110,6 +1114,11 @@ const osRecebiveis = o => live(S.finance).filter(x => x.reference === `os:${o.id
 A.osInvoice = d => {
   const o = byId("sos", d.id); if (!o) return;
   if (o.tipo === "garantia") return toast("OS de garantia não é faturada.");
+  if (o.saleId && o.faturamento !== "os") {
+    const sv = byId("sales", o.saleId), rec = live(S.finance).filter(x => x.reference === `sale:${o.saleId}` && x.type === "entrada" && finStatus(x) !== "cancelado"), tot = r2(rec.reduce((t, x) => t + num(x.amount), 0));
+    if (!rec.length) return toast(`Esta O.S. é faturada pela venda ${o.saleNumero || ""}, que ainda não tem recebível no Financeiro. Registre o recebível na venda antes.`);
+    return confirmBox(`A ${esc(o.numero)} é faturada pela venda <b>${esc(o.saleNumero || sv?.numero || "")}</b>, que já tem ${rec.length} título(s) a receber (${brl(tot)}). Marcar a O.S. como faturada, sem gerar outro recebível?`, () => { mut("sos", o.id, x => { x.status = "faturada"; x.faturadoEm = todayISO(); x.faturadoPor = me(); }, `Faturada pela venda ${o.saleNumero || ""} (recebíveis da venda: ${brl(tot)})`); toast(`${o.numero} faturada pela venda.`); }, "Faturar");
+  }
   const total = r2(num(o.valorCobrado)); if (!(total > 0)) return toast("Informe o valor a faturar.");
   const ja = r2(osRecebiveis(o).reduce((t, x) => t + num(x.amount), 0)), falta = r2(total - ja);
   const marcar = n => mut("sos", o.id, x => { x.status = "faturada"; x.faturadoEm = todayISO(); x.faturadoPor = me(); }, `Faturada por ${brl(total)}${n ? `; ${n} título(s) a receber gerado(s)` : `; recebível já registrado (${brl(ja)})`}`);
@@ -1137,6 +1146,47 @@ A.osInvoice = d => {
     document.getElementById("osxParc").innerHTML = v ? Array.from({ length: n }, (_, i) => `${i + 1}ª: ${brl(i === n - 1 ? r2(falta - base * (n - 1)) : base)} em ${fmt(addDays(v, i * dias))}`).join("<br>") : ""; };
   form.addEventListener("input", prev); prev();
 };
+/* ---------------- venda → O.S. ----------------
+   A O.S. nasce da venda com cliente, escopo (itens vendidos), ativo, prazo e responsável.
+   Faturamento: "pela venda" (padrão; os recebíveis são os da venda, a O.S. não gera outro título)
+   ou "pela O.S." (valor próprio, faturado na O.S.). Assim a mesma receita não é lançada duas vezes. */
+const SALE_TO_OS_TYPE = { prev: "preventiva", corr: "corretiva", pred: "preditiva", inst: "instalacao", assist: "corretiva", serv: "corretiva" };
+const osOfSale = sid => live(S.sos).filter(o => o.saleId === sid);
+function saleOSModal(sv) {
+  if (!isEd()) return toast("Somente quem tem Ordens de serviço em \"editar\" gera O.S.");
+  const ja = osOfSale(sv.id), partner = byId("partners", sv.partnerId), c0 = (partner?.contatos || []).find(c => c.telefone) || (partner?.contatos || [])[0] || {};
+  const escopo = (sv.itens || []).map(i => `${num(i.qtd) && num(i.qtd) !== 1 ? fmtQ(i.qtd) + " " + (i.unidade || "") + " · " : ""}${i.descricao || ""}`.trim()).filter(Boolean).join("\n");
+  const tipos = OS_TYPES.map(([k]) => k), tipo = tipos.includes(SALE_TO_OS_TYPE[sv.tipoVenda]) ? SALE_TO_OS_TYPE[sv.tipoVenda] : "corretiva";
+  refreshAssignees().then(() => formModal("saleos:" + sv.id, { title: `Gerar O.S. da venda ${esc(sv.numero)}`, ok: "Gerar O.S.", restore: false,
+    body: `${ja.length ? `<div class="banner">Esta venda já tem ${ja.length} O.S.: ${ja.map(o => esc(o.numero)).join(", ")}. Gere outra só se for uma nova visita ou etapa.</div>` : ""}
+      <div class="osx-g2">${fSel("modalidade", "Tipo de atendimento", MODAL, "campo")}${fSel("tipo", "Natureza do serviço", OS_TYPES, tipo)}</div>
+      <div class="osx-g2">${fIn("local", "Local de atendimento", partner?.cidade || "")}${fIn("prazo", "Prazo", sv.prazoEntrega || "", "date")}</div>
+      <div class="osx-g2">${fIn("contato", "Contato no local", c0.nome || "")}${fIn("contatoTelefone", "Telefone / WhatsApp", c0.telefone || "", "tel")}</div>
+      ${respInput("responsavel", "", "Responsável pela O.S.")}
+      ${fTa("escopo", "Serviços previstos (dos itens vendidos)", escopo, 4)}
+      <label class="f">Faturamento<select class="in" name="faturamento" id="osxFatSel">${opts([["venda", `Pela venda ${sv.numero} (não gera outro recebível)`], ["os", "Pela O.S. (valor próprio)"]], "venda")}</select></label>
+      <div id="osxFatVal" hidden>${fIn("valorCobrado", "Valor a faturar na O.S. (R$)", "", "number", 'min="0" step="0.01" inputmode="decimal"')}</div>
+      <div class="muted">Sem responsável, a O.S. fica como rascunho até ser liberada.</div>`,
+    onSubmit: f => {
+      const R = parseResp(f.responsavel); if (R.error) { toast(R.error); return false; }
+      const porOS = f.faturamento === "os"; if (porOS && !(num(f.valorCobrado) > 0)) { toast("Informe o valor a faturar na O.S. ou escolha faturar pela venda."); return false; }
+      const T = nowISO(), o = { id: uid(), numero: nextNumber("os"), partnerId: sv.partnerId, interna: false, modalidade: f.modalidade, tipo: f.tipo, status: "aberta", abertura: todayISO(), programada: "", prazo: f.prazo, local: f.local.trim(), contato: f.contato.trim(), contatoTelefone: f.contatoTelefone.trim(), escopo: f.escopo.trim(), problema: f.escopo.trim(), tecnico: "", assetId: sv.assetId || "",
+        responsavel: R.email || "", responsavelNome: R.name || "", rascunho: !R.email, liberadaEm: R.email ? T : "",
+        saleId: sv.id, saleNumero: sv.numero, quoteId: sv.quoteId || "", faturamento: porOS ? "os" : "venda", valorCobrado: porOS ? r2(num(f.valorCobrado)) : 0,
+        checklist: [], materiais: [], horas: [], despesas: [], createdAt: T, history: [{ at: T, text: `OS gerada a partir da venda ${sv.numero}${porOS ? "; faturamento pela O.S." : "; faturamento pela venda"}${R.email ? "; liberada para " + R.name : "; rascunho (sem responsável)"}` }] };
+      Store.put("sos", o); dropDraft("saleos:" + sv.id);
+      if (W.level("vendas") >= 2) mut("sales", sv.id, n => { n.osIds = [...new Set([...(n.osIds || []), o.id])]; }, `O.S. ${o.numero} gerada`);
+      toast(`${o.numero} gerada da venda ${sv.numero}.`); setTimeout(() => setView("os-det", o.id), 30);
+    } }));
+  setTimeout(() => { const sel = document.getElementById("osxFatSel"), box = document.getElementById("osxFatVal"); if (sel && box) sel.addEventListener("change", () => { box.hidden = sel.value !== "os"; }); }, 1200);
+}
+A.osxSaleOS = d => { const sv = byId("sales", d.id); if (sv) saleOSModal(sv); };
+function saleOSSection(sv) {
+  const L = osOfSale(sv.id);
+  return `<section class="sec"><h2>Ordens de serviço desta venda<span class="sp"></span>${isEd() && sv.status !== "cancelada" ? `<button class="btn sm primary" data-a="osxSaleOS" data-id="${esc(sv.id)}">${ic("plus")}Gerar O.S.</button>` : ""}</h2>
+   ${L.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>O.S.</th><th>Responsável</th><th>Tipo</th><th>Status</th><th>Faturamento</th></tr></thead><tbody>${L.map(o => `<tr><td><a href="#" data-a="openOS" data-id="${esc(o.id)}" style="color:var(--ink);font-weight:600">${esc(o.numero)}</a></td><td>${osResp(o) ? esc(nameOf(o.responsavel)) : `<span class="osx-warn">sem responsável</span>`}${o.rascunho ? " · rascunho" : ""}</td><td>${esc(modalLabel(o))} · ${esc(label(OS_TYPES, o.tipo))}</td><td>${esc(label(OS_STATUS, o.status))}</td><td>${o.faturamento === "os" ? "Pela O.S. · " + brl(o.valorCobrado) : "Pela venda"}</td></tr>`).join("")}</tbody></table></div>`
+     : `<div class="muted">Nenhuma O.S. gerada. Use "Gerar O.S." para levar cliente, itens vendidos e prazo para a execução.</div>`}</section>`;
+}
 // custos da O.S. passam a incluir despesas e horas registradas na execução
 if (typeof osCosts === "function") { const _oc = osCosts; osCosts = function (o) { const c = _oc(o), L = atvsOf(o.id), dep = L.reduce((t, a) => t + despTotal(a), 0), h = L.reduce((t, a) => t + execMin(a), 0) / 60, mo = h * num(S.settings.custoHora); return { ...c, dep: r2(c.dep + dep), mo: r2(c.mo + mo), horas: r2(c.horas + h), total: r2(c.total + dep + mo) }; }; }
 
