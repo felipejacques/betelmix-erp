@@ -1798,6 +1798,7 @@ function limitDash(html) {
   const d = document.createElement("div"); d.append(R); return d.innerHTML;
 }
 
+const APP_VER = "1.5.3";
 /* ================= Fotos na O.S. e ditado por voz (1.5.2) ================= */
 const OS_MOMENTO = [["antes", "Antes do serviço"], ["durante", "Durante o serviço"], ["depois", "Depois do serviço"], ["geral", "Geral"]];
 const osFotos = o => { const atv = new Set(live(S.osAtv).filter(a => a.osId === o.id).map(a => "osatv:" + a.id));
@@ -1864,6 +1865,7 @@ render = function () {
     // os botões acrescentados pelo módulo são refeitos a cada desenho, para os contadores ficarem em dia
     if (nav) nav.querySelectorAll('[data-v="atividades"],[data-v="calendario"],[data-v="caixa"],[data-v="solicitacoes"],[data-v="categorias"],[data-v="cobranca"],[data-v="pedidos"],[data-v="almoxarifado"]').forEach(el => el.remove());
     if (nav) { const pb = nav.querySelector('[data-v="painel"] span'); if (pb && isColab()) pb.textContent = "Início"; }
+    if (!document.getElementById("osxVer")) document.querySelector("#side")?.insertAdjacentHTML("beforeend", `<div id="osxVer" class="osx-ver">Versão do app: ${APP_VER}</div>`);
     if (nav && !nav.querySelector('[data-v="atividades"]')) {
       const open = live(S.osAtv).filter(a => (isMgr() || isOwner(a)) && a.situacao !== "finalizada" && (isMgr() ? true : SIT_OWNER_EDIT.includes(a.situacao || "afazer"))).length;
       const nS = solUnreadMine().length, nC = solStaff() ? solNovasEquipe().length : 0;

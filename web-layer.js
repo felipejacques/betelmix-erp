@@ -693,7 +693,15 @@ window.addEventListener("pagehide", () => { detect(); persistNow(); });
 function registerSW() {
   if (!("serviceWorker" in navigator) || !/^https:|^http:\/\/(localhost|127\.0\.0\.1)/.test(location.href)) return;
   navigator.serviceWorker.register("./sw.js").then(reg => {
-    reg.addEventListener("updatefound", () => { const nw = reg.installing; nw?.addEventListener("statechange", () => { if (nw.state === "installed" && navigator.serviceWorker.controller) toast("Nova versão do app disponível.", { label: "Atualizar", fn: () => { detect(); persistNow().then(() => location.reload()); } }); }); });
+    const aviso = () => { if (document.getElementById("webUpd")) return; document.body.insertAdjacentHTML("beforeend", `<div id="webUpd" class="web-upd" role="alert"><span>Nova versão do app disponível.</span><button type="button" class="btn sm primary" id="webUpdBtn">Atualizar agora</button></div>`);
+      document.getElementById("webUpdBtn").addEventListener("click", () => { detect(); persistNow().then(() => location.reload()); }); };
+    const watch = nw => nw?.addEventListener("statechange", () => { if (nw.state === "installed" && navigator.serviceWorker.controller) aviso(); });
+    if (reg.waiting && navigator.serviceWorker.controller) aviso();
+    reg.addEventListener("updatefound", () => watch(reg.installing));
+    // o app instalado procura atualização ao abrir/voltar para a tela e a cada 30 minutos
+    let last = Date.now(); const check = () => { if (Date.now() - last < 60000) return; last = Date.now(); reg.update().catch(() => {}); };
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+    setInterval(() => { last = 0; check(); }, 30 * 60000);
   }).catch(e => console.warn("service worker:", e));
 }
 
