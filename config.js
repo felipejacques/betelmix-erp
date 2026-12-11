@@ -5,6 +5,6 @@
  */
 window.BETELMIX_WEB_CONFIG = {
   apiUrl: "https://script.google.com/macros/s/AKfycbynY8Yjx4e7vEK6fCB7vDByWvG0lwg3Np4U4ZS8tfqIdB3WZcVAj35vRQm7F9EuuwuM7w/exec",
-  googleClientId: "COLE_AQUI_O_ID_DO_CLIENTE.apps.googleusercontent.com",
+  googleClientId: "807070599387-gjosc6q316qq8li6sr8lsi2ml4u4oiqv.apps.googleusercontent.com",
   maxUploadMb: 20
 };
