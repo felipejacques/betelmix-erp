@@ -292,3 +292,12 @@ html.osx-noscroll,html.osx-noscroll body{overflow:hidden;overscroll-behavior:non
 .osx-imp-tb td:last-child{white-space:normal;min-width:200px}
 .osx-imp-erro td{color:var(--danger,#e5484d)}
 .osx-imp-ignora td{opacity:.6}
+
+/* 1.3.3 cobrança */
+.osx-cob h2{align-items:center}
+.osx-cob-tot{font-variant-numeric:tabular-nums;font-weight:700}
+.osx-cob-hoje{border-left:3px solid var(--accent)}
+.osx-cob-meta{margin:-4px 0 8px;font-size:12.5px}
+.osx-cob-acts{gap:8px;flex-wrap:wrap;margin-top:8px}
+.osx-cob-acts .muted{font-size:12.5px;min-width:0;overflow-wrap:anywhere}
+@media (max-width:759px){.osx-cob-acts .btn{flex:1 1 auto}}

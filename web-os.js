@@ -1074,6 +1074,7 @@ viewHTML = function () {
   if (UI.view === "atividades") return vQuadro();
   if (UI.view === "atv") return vAtv();
   if (UI.view === "categorias") return vCats();
+  if (UI.view === "cobranca") return vCobranca();
   let h;
   if (UI.view === "os" && isMgr()) {
     // lista de O.S.: filtro por responsável, responsável abaixo do número e aviso das O.S. sem responsável
@@ -1350,6 +1351,127 @@ A.osxImport = () => {
   document.getElementById("osxImpPaste").addEventListener("input", e => { const t = e.target.value; if (!t.trim()) return; rows = impCSV(t); fonte = "texto colado"; redo(); });
   ["osxImpUpd", "osxImpCats"].forEach(id => document.getElementById(id)?.addEventListener("change", redo));
 };
+/* ---------------- Cobrança (1.3.3) ----------------
+   Lista diária de títulos a receber vencidos ou perto do vencimento, agrupada por cliente,
+   seguindo uma régua de contato. Cada contato fica registrado no próprio título (campo cobrancas).
+   Régua padrão (a validar com o financeiro): lembrete 3 dias antes; depois 1, 5, 10, 20 e 30 dias
+   de atraso; passando de 30, a cada 15 dias. Promessa de pagamento pausa a régua até a data prometida. */
+const REGUA = [-3, 1, 5, 10, 20, 30], REGUA_REPETE = 15, COB_ANTES = 3;
+const COB_CANAIS = [["WhatsApp", "WhatsApp"], ["Telefone", "Telefone"], ["E-mail", "E-mail"], ["Presencial", "Presencial"], ["Outro", "Outro"]];
+const COB_RES = [["enviada", "Mensagem enviada, aguardando resposta"], ["sem_resposta", "Não atendeu / sem resposta"], ["promessa", "Prometeu pagar em uma data"], ["segunda_via", "Pediu 2ª via ou boleto"], ["contestou", "Contestou o valor ou serviço"], ["ja_pago", "Diz que já pagou (conferir e dar baixa)"], ["outro", "Outro"]];
+const canCob = () => W.level("financeiro") >= 2;
+const cobAberto = t => Math.max(0, r2(num(t.amount) - num(t.paidAmount)));
+const cobDia = at => { const d = new Date(at); return isNaN(d) ? String(at || "").slice(0, 10) : iso(d); };
+const cobHora = at => { const d = new Date(at); return isNaN(d) ? String(at || "") : d.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }); };
+const cobLast = t => (t.cobrancas || []).slice().sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+function cobEtapa(t, hoje) {
+  const atraso = diffDays(t.dueDate, hoje); let passo = null;
+  REGUA.forEach(p => { if (atraso >= p) passo = p; });
+  if (atraso > REGUA[REGUA.length - 1]) passo = REGUA[REGUA.length - 1] + Math.floor((atraso - REGUA[REGUA.length - 1]) / REGUA_REPETE) * REGUA_REPETE;
+  const ult = cobLast(t), ultDia = ult ? cobDia(ult.at) : "", prom = [...(t.cobrancas || [])].reverse().find(c => c.resultado === "promessa" && c.promessa);
+  let hojeSim = false, motivo = "", pausa = "";
+  if (prom && prom.promessa >= hoje) pausa = prom.promessa;
+  else if (prom && prom.promessa < hoje && ultDia <= prom.promessa) { hojeSim = true; motivo = `promessa de ${fmt(prom.promessa)} não cumprida`; }
+  if (!pausa && !hojeSim && passo !== null) { const dataPasso = addDays(t.dueDate, passo); if (!ultDia || ultDia < dataPasso) { hojeSim = true; motivo = passo < 0 ? "lembrete antes do vencimento" : `etapa de ${passo} dia(s) de atraso`; } }
+  return { atraso, passo, ult, pausa, hoje: hojeSim, motivo };
+}
+function cobPartner(t) {
+  const ref = String(t.reference || ""), [k, id] = ref.split(":");
+  const viaRef = k === "os" ? byId("sos", id)?.partnerId : k === "sale" ? byId("sales", id)?.partnerId : k === "quote" ? byId("quotes", id)?.partnerId : "";
+  if (viaRef && byId("partners", viaRef)) return byId("partners", viaRef);
+  const n = String(t.counterparty || "").trim().toLowerCase(); if (!n) return null;
+  return live(S.partners).find(p => [p.razao, p.fantasia].some(x => String(x || "").trim().toLowerCase() === n)) || null;
+}
+function cobContatos(p) {
+  if (!p) return [];
+  const L = [...(p.contatos || []).map(c => ({ nome: c.nome || "Contato", cargo: c.cargo || "", tel: c.whatsapp || c.celular || c.telefone || "", email: c.email || "" })), ...(p.telefone || p.email ? [{ nome: p.fantasia || p.razao, cargo: "", tel: p.telefone || "", email: p.email || "" }] : [])];
+  const seen = new Set(); return L.filter(c => { const k = digits(c.tel) + "|" + c.email.toLowerCase(); if (k === "|" || seen.has(k)) return false; seen.add(k); return true; });
+}
+function cobGrupos() {
+  const hoje = todayISO(), lim = addDays(hoje, COB_ANTES), map = new Map();
+  live(S.finance).filter(t => t.type === "entrada" && !["pago", "cancelado", "previsto"].includes(finStatus(t)) && t.dueDate && t.dueDate <= lim && cobAberto(t) > 0).forEach(t => {
+    const p = cobPartner(t), key = p ? "p:" + p.id : "n:" + String(t.counterparty || "Sem cliente").trim().toLowerCase();
+    const g = map.get(key) || { key, partner: p, nome: p ? (p.fantasia || p.razao) : (t.counterparty || "Sem cliente informado"), titulos: [] };
+    g.titulos.push({ t, e: cobEtapa(t, hoje) }); map.set(key, g); });
+  return [...map.values()].map(g => { g.titulos.sort((a, b) => a.t.dueDate.localeCompare(b.t.dueDate)); g.total = r2(g.titulos.reduce((s, x) => s + cobAberto(x.t), 0)); g.vencido = r2(g.titulos.filter(x => x.e.atraso > 0).reduce((s, x) => s + cobAberto(x.t), 0));
+    g.atraso = Math.max(...g.titulos.map(x => x.e.atraso)); g.hoje = g.titulos.some(x => x.e.hoje); g.pausa = g.titulos.map(x => x.e.pausa).filter(Boolean).sort()[0] || "";
+    g.ult = g.titulos.map(x => x.e.ult).filter(Boolean).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop(); g.contatos = cobContatos(g.partner); return g; })
+    .sort((a, b) => (b.hoje - a.hoje) || (b.atraso - a.atraso) || (b.total - a.total));
+}
+const cobAtrasoTxt = d => d > 0 ? `${d} dia(s) de atraso` : d === 0 ? "vence hoje" : `vence em ${-d} dia(s)`;
+function vCobranca() {
+  if (W.level("financeiro") < 1) return emptyBox("Sem permissão para ver a cobrança.");
+  const all = cobGrupos(), tab = UI.cobTab || "hoje", q = (UI.cobQ || "").toLowerCase();
+  const filt = { hoje: g => g.hoje, vencidos: g => g.atraso > 0, breve: g => g.titulos.some(x => x.e.atraso <= 0), promessas: g => !!g.pausa }[tab] || (() => true);
+  const L = all.filter(filt).filter(g => !q || (g.nome + " " + g.titulos.map(x => x.t.description).join(" ")).toLowerCase().includes(q));
+  const cnt = k => all.filter({ hoje: g => g.hoje, vencidos: g => g.atraso > 0, breve: g => g.titulos.some(x => x.e.atraso <= 0), promessas: g => !!g.pausa }[k]).length;
+  const venc = r2(all.reduce((s, g) => s + g.vencido, 0)), contHoje = all.filter(g => g.ult && cobDia(g.ult.at) === todayISO()).length;
+  const card = g => `<section class="sec osx-cob ${g.hoje ? "osx-cob-hoje" : ""}">
+    <h2><span>${g.partner ? `<a href="#" data-a="openPartner" data-id="${esc(g.partner.id)}" style="color:var(--ink)">${esc(g.nome)}</a>` : esc(g.nome)}</span><span class="sp"></span><span class="osx-cob-tot">${brl(g.total)}</span></h2>
+    <div class="muted osx-cob-meta">${g.atraso > 0 ? `<b class="osx-warn">${g.atraso} dia(s) de atraso</b>` : cobAtrasoTxt(g.atraso)}${g.hoje ? ` · <b>contatar hoje</b>: ${esc(g.titulos.find(x => x.e.hoje).e.motivo)}` : ""}${g.pausa ? ` · aguardando pagamento prometido para ${fmt(g.pausa)}` : ""}${g.ult ? ` · último contato ${fmt(cobDia(g.ult.at))} (${esc(g.ult.canal)}: ${esc(label(COB_RES, g.ult.resultado))})` : " · nenhum contato registrado"}</div>
+    <div class="tbwrap" style="border:0"><table class="tb"><thead><tr><th>Título</th><th>Vencimento</th><th>Situação</th><th class="num">Em aberto</th></tr></thead><tbody>
+    ${g.titulos.map(({ t, e }) => `<tr><td><a href="#" data-a="osxCobFin" data-id="${esc(t.id)}" style="color:var(--ink)">${esc(t.description || "Título")}</a>${t.document ? ` <span class="muted">· ${esc(t.document)}</span>` : ""}</td><td>${fmt(t.dueDate)}</td><td>${e.atraso > 0 ? `<span class="osx-warn">${cobAtrasoTxt(e.atraso)}</span>` : cobAtrasoTxt(e.atraso)}${(t.cobrancas || []).length ? ` · ${(t.cobrancas || []).length} contato(s)` : ""}</td><td class="num">${brl(cobAberto(t))}</td></tr>`).join("")}</tbody></table></div>
+    <div class="row osx-cob-acts">${g.contatos.length ? `<span class="muted">${g.contatos.slice(0, 3).map(c => esc(c.nome) + (c.tel ? " · " + esc(c.tel) : "") + (c.email ? " · " + esc(c.email) : "")).join(" — ")}</span>` : `<span class="muted">Cliente sem telefone ou e-mail cadastrado${g.partner ? "" : " (o título não está ligado a um cadastro de parceiro)"}.</span>`}<span class="sp"></span>
+      ${canCob() ? `<button class="btn sm" data-a="osxCobMsg" data-k="${esc(g.key)}">Mensagem</button><button class="btn sm primary" data-a="osxCobReg" data-k="${esc(g.key)}">Registrar contato</button>` : ""}<button class="btn sm ghost" data-a="osxCobHist" data-k="${esc(g.key)}">Histórico</button></div></section>`;
+  return `<div class="ph"><div><h1>Cobrança</h1><div class="sub">Títulos a receber vencidos ou que vencem em até ${COB_ANTES} dias, por cliente. Régua: lembrete ${-REGUA[0]} dias antes, depois ${REGUA.slice(1).join(", ")} dias de atraso e, a partir daí, a cada ${REGUA_REPETE} dias (régua padrão, a validar com o financeiro).</div></div></div>
+   <div class="kgrid"><div class="kbox"><div class="l">Vencido em aberto</div><div class="n">${brl(venc)}</div></div><div class="kbox"><div class="l">Clientes para contatar hoje</div><div class="n">${cnt("hoje")}</div></div><div class="kbox"><div class="l">Clientes com atraso</div><div class="n">${cnt("vencidos")}</div></div><div class="kbox"><div class="l">Contatados hoje</div><div class="n">${contHoje}</div></div></div>
+   <div class="tabs">${[["hoje", "Para hoje"], ["vencidos", "Vencidos"], ["breve", "Vencem em breve"], ["promessas", "Promessas"], ["todos", "Todos"]].map(([k, l]) => `<button class="${tab === k ? "on" : ""}" data-a="osxCobTab" data-k="${k}">${l} <span class="muted">${k === "todos" ? all.length : cnt(k)}</span></button>`).join("")}</div>
+   <div class="osx-filters"><input class="in" id="osxCobQ" placeholder="Buscar cliente ou título…" value="${esc(UI.cobQ || "")}" data-c="osxCobQ"></div>
+   ${L.length ? L.map(card).join("") : emptyBox(tab === "hoje" ? "Nenhum cliente para contatar hoje pela régua." : "Nenhum título nesta lista.")}`;
+}
+const cobGroup = k => cobGrupos().find(g => g.key === k);
+function cobTexto(g) {
+  const antes = g.titulos.every(x => x.e.atraso <= 0), c = g.contatos[0];
+  const linhas = g.titulos.map(({ t }) => `• ${t.description || "Título"}${t.document ? " (" + t.document + ")" : ""} — venc. ${fmt(t.dueDate)} — ${brl(cobAberto(t))}`).join("\n");
+  return antes ? `Olá${c ? ", " + c.nome.split(" ")[0] : ""}! Aqui é da BETELMIX. Lembramos do(s) vencimento(s) abaixo:\n${linhas}\nTotal: ${brl(g.total)}.\nSe precisar de boleto ou outra forma de pagamento, é só responder. Obrigado!`
+    : `Olá${c ? ", " + c.nome.split(" ")[0] : ""}! Aqui é da BETELMIX. Consta em aberto:\n${linhas}\nTotal: ${brl(g.total)}.\nPode nos informar a previsão de pagamento? Se já pagou, por favor desconsidere e nos envie o comprovante. Obrigado!`;
+}
+function cobMsgModal(g) {
+  const cs = g.contatos;
+  modal({ title: `Mensagem de cobrança · ${esc(g.nome)}`, ok: "Abrir mensagem",
+    body: `<div class="muted">O app abre o WhatsApp ou o e-mail com a mensagem pronta; o envio é feito por você e não é confirmado automaticamente. Depois, registre o contato.</div>
+      ${cs.length ? `<label class="f">Contato<select class="in" id="osxCobPick">${cs.map((c, i) => `<option value="${i}">${esc(c.nome)}${c.cargo ? " · " + esc(c.cargo) : ""}${c.tel ? " — " + esc(c.tel) : ""}${c.email ? " — " + esc(c.email) : ""}</option>`).join("")}</select></label>` : ""}
+      <div class="osx-g2">${fSel("canal", "Enviar por", [["WhatsApp", "WhatsApp"], ["E-mail", "E-mail"]], cs[0]?.tel || !cs[0]?.email ? "WhatsApp" : "E-mail")}${fIn("dest", "WhatsApp (com DDD) ou e-mail", cs[0]?.tel || cs[0]?.email || "")}</div>
+      ${fTa("msg", "Mensagem", cobTexto(g), 8)}`,
+    onSubmit: f => {
+      const dest = String(f.dest || "").trim();
+      if (f.canal === "E-mail") { if (!/@/.test(dest)) { toast("Informe o e-mail."); return false; } location.href = `mailto:${encodeURIComponent(dest)}?subject=${encodeURIComponent("BETELMIX · títulos em aberto")}&body=${encodeURIComponent(f.msg)}`; }
+      else { let t = digits(dest); if (t.length === 10 || t.length === 11) t = "55" + t; if (t.length < 12) { toast("Informe o WhatsApp com DDD."); return false; } window.open(`https://wa.me/${t}?text=${encodeURIComponent(f.msg)}`, "_blank", "noopener"); }
+      setTimeout(() => cobRegModal(g, { canal: f.canal, resultado: "enviada", obs: `Mensagem aberta para ${dest}` }), 60);
+    } });
+  const pk = document.getElementById("osxCobPick"), form = document.getElementById("mform");
+  if (pk && form) { const sync = () => { const c = cs[Number(pk.value)]; form.elements.dest.value = form.elements.canal.value === "E-mail" ? (c.email || "") : (c.tel || ""); const m = form.elements.msg; m.value = m.value.replace(/^Olá(, [^!]+)?!/, `Olá, ${c.nome.split(" ")[0]}!`); };
+    pk.addEventListener("change", sync); form.elements.canal.addEventListener("change", sync); }
+}
+function cobRegModal(g, pre = {}) {
+  modal({ title: `Registrar contato · ${esc(g.nome)}`, ok: "Registrar",
+    body: `<div class="f"><span>Títulos</span>${g.titulos.map(({ t }) => `<label class="osx-chk"><input type="checkbox" name="tit_${esc(t.id)}" checked> ${esc(t.description || "Título")} · ${fmt(t.dueDate)} · ${brl(cobAberto(t))}</label>`).join("")}</div>
+      <div class="osx-g2">${fSel("canal", "Canal", COB_CANAIS, pre.canal || "Telefone")}${fSel("resultado", "Resultado", COB_RES, pre.resultado || "sem_resposta")}</div>
+      <div id="osxCobProm" ${pre.resultado === "promessa" ? "" : "hidden"}>${fIn("promessa", "Data prometida para pagamento", addDays(todayISO(), 3), "date")}</div>
+      ${fIn("contato", "Falou com", g.contatos[0]?.nome || "")}${fTa("obs", "Observação", pre.obs || "", 2)}`,
+    onSubmit: f => {
+      const ids = g.titulos.map(x => x.t.id).filter(id => f["tit_" + id]); if (!ids.length) { toast("Marque ao menos um título."); return false; }
+      if (f.resultado === "promessa" && !f.promessa) { toast("Informe a data prometida."); return false; }
+      const reg = { at: nowISO(), por: me(), canal: f.canal, resultado: f.resultado, promessa: f.resultado === "promessa" ? f.promessa : "", contato: String(f.contato || "").trim(), obs: String(f.obs || "").trim() };
+      ids.forEach(id => mut("finance", id, n => { n.cobrancas = [...(n.cobrancas || []), { id: uid(), ...reg }]; }, `Cobrança (${reg.canal}): ${label(COB_RES, reg.resultado)}${reg.promessa ? " para " + fmt(reg.promessa) : ""}`));
+      toast(f.resultado === "ja_pago" ? "Contato registrado. Confira o recebimento e dê baixa no Financeiro." : `Contato registrado em ${ids.length} título(s).`);
+    } });
+  const form = document.getElementById("mform"); if (form) form.elements.resultado.addEventListener("change", e => { document.getElementById("osxCobProm").hidden = e.target.value !== "promessa"; });
+}
+function cobHistModal(g) {
+  const H = g.titulos.flatMap(({ t }) => (t.cobrancas || []).map(c => ({ ...c, tit: t.description }))).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  modal({ title: `Histórico de cobrança · ${esc(g.nome)}`, ok: "Fechar",
+    body: H.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>Quando</th><th>Quem</th><th>Canal</th><th>Resultado</th><th>Título</th><th>Observação</th></tr></thead><tbody>${H.map(c => `<tr><td>${esc(cobHora(c.at))}</td><td>${esc(nameOf(c.por))}</td><td>${esc(c.canal)}</td><td>${esc(label(COB_RES, c.resultado))}${c.promessa ? " · " + fmt(c.promessa) : ""}</td><td>${esc(c.tit || "")}</td><td>${esc([c.contato ? "com " + c.contato : "", c.obs].filter(Boolean).join(" · "))}</td></tr>`).join("")}</tbody></table></div>` : `<div class="muted">Nenhum contato registrado para estes títulos.</div>`,
+    onSubmit: () => true });
+}
+const cobOk = k => { if (!canCob()) { toast('Registrar cobrança exige o Financeiro em "editar".'); return null; } const g = cobGroup(k); if (!g) toast("Cliente não está mais na lista."); return g; };
+A.osxCobTab = d => { UI.cobTab = d.k; render(); };
+A.osxCobMsg = d => { const g = cobOk(d.k); if (g) cobMsgModal(g); };
+A.osxCobReg = d => { const g = cobOk(d.k); if (g) cobRegModal(g); };
+A.osxCobHist = d => { const g = cobGroup(d.k); if (g) cobHistModal(g); };
+A.osxCobFin = (d, el, e) => { e?.preventDefault?.(); const t = byId("finance", d.id); if (t && typeof financeModal === "function" && W.level("financeiro") >= 2) financeModal(t); else setView("financeiro"); };
+C.osxCobQ = el => { UI.cobQ = el.value; render(); };
+HASH.cobranca = "cobranca";
 // custos da O.S. passam a incluir despesas e horas registradas na execução
 if (typeof osCosts === "function") { const _oc = osCosts; osCosts = function (o) { const c = _oc(o), L = atvsOf(o.id), dep = L.reduce((t, a) => t + despTotal(a), 0), h = L.reduce((t, a) => t + execMin(a), 0) / 60, mo = h * num(S.settings.custoHora); return { ...c, dep: r2(c.dep + dep), mo: r2(c.mo + mo), horas: r2(c.horas + h), total: r2(c.total + dep + mo) }; }; }
 
@@ -1367,6 +1489,11 @@ render = function () {
     if (nav && !nav.querySelector('[data-v="categorias"]') && (W.level("catalogo") >= 1 || W.level("estoque") >= 1)) {
       const anchor = nav.querySelector('[data-v="estoque"]') || nav.querySelector('[data-v="catalogo"]'), n = unclassified().length;
       const b = `<button class="${UI.view === "categorias" ? "on" : ""}" data-a="nav" data-v="categorias">${ic("box")}<span>Categorias de itens</span>${n && W.level("catalogo") >= 2 ? `<span class="cnt">${n}</span>` : ""}</button>`;
+      if (anchor) anchor.insertAdjacentHTML("afterend", b);
+    }
+    if (nav && !nav.querySelector('[data-v="cobranca"]') && W.level("financeiro") >= 1) {
+      const anchor = nav.querySelector('[data-v="financeiro"]'), n = cobGrupos().filter(g => g.hoje).length;
+      const b = `<button class="${UI.view === "cobranca" ? "on" : ""}" data-a="nav" data-v="cobranca">${ic("doc")}<span>Cobrança</span>${n ? `<span class="cnt">${n}</span>` : ""}</button>`;
       if (anchor) anchor.insertAdjacentHTML("afterend", b);
     }
     if (!W._osxLanding && W.ready && W.me) { W._osxLanding = true; refreshAssignees(); refreshStaged().then(() => { if (W._osxStaged?.size) render(); });
