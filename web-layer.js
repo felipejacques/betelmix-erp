@@ -11,11 +11,11 @@ const MAX_UPLOAD_MB = Number(CFG.maxUploadMb || 20);
 const DEVICE_ONLY_SETTINGS = ["theme", "taskSort"];
 const MASS_DELETE_LIMIT = 25;
 // coleções da execução de O.S. (atividades e assinaturas) que só existem na versão web
-for (const c of ["osAtv", "osAss", "itemCats"]) { if (!COLLS.includes(c)) COLLS.push(c); if (!S[c]) S[c] = []; }
+for (const c of ["osAtv", "osAss", "itemCats", "solic", "solicMsg"]) { if (!COLLS.includes(c)) COLLS.push(c); if (!S[c]) S[c] = []; }
 
 /* ---------- espelho das regras do servidor (Code.gs) ---------- */
-const MODULE_COLLS = { financeiro:["finance"], relatorios:[], crm:["opps"], parceiros:["partners"], orcamentos:["quotes"], vendas:["sales"], projetos:["projects"], tarefas:["tasks","taskRules","boards"], catalogo:["items","itemCats"], os:["sos","osAtv","osAss"], ativos:["assets"], documentos:["docs"], fabricacao:["mos"], compras:["prs","pos"], estoque:["moves"], ajustes:["settings"] };
-const MODULE_LABELS = { financeiro:"Financeiro", relatorios:"Relatórios", crm:"CRM", parceiros:"Clientes e fornecedores", orcamentos:"Orçamentos", vendas:"Vendas e contratos", projetos:"Projetos", tarefas:"Tarefas", catalogo:"Produtos e serviços", os:"Ordens de serviço", ativos:"Ativos e manutenção", documentos:"Documentos", fabricacao:"Ordens de fabricação", compras:"Compras", estoque:"Estoque", ajustes:"Configurações" };
+const MODULE_COLLS = { financeiro:["finance"], relatorios:[], crm:["opps"], parceiros:["partners"], orcamentos:["quotes"], vendas:["sales"], projetos:["projects"], tarefas:["tasks","taskRules","boards"], catalogo:["items","itemCats"], os:["sos","osAtv","osAss"], ativos:["assets"], documentos:["docs"], fabricacao:["mos"], compras:["prs","pos"], estoque:["moves"], ajustes:["settings"], solicitacoes:[] };
+const MODULE_LABELS = { financeiro:"Financeiro", relatorios:"Relatórios", crm:"CRM", parceiros:"Clientes e fornecedores", orcamentos:"Orçamentos", vendas:"Vendas e contratos", projetos:"Projetos", tarefas:"Tarefas", catalogo:"Produtos e serviços", os:"Ordens de serviço", ativos:"Ativos e manutenção", documentos:"Documentos", fabricacao:"Ordens de fabricação", compras:"Compras", estoque:"Estoque", ajustes:"Configurações", solicitacoes:"Caixa de solicitações" };
 const ACTION_LABELS = { excluir:"Excluir, mover para a lixeira e restaurar", baixa:"Dar baixa financeira (pagar e receber)", folha:"Ver e lançar folha de pagamento e salários", exportar:"Exportar PDF, CSV e backup" };
 const SHARED_WRITE = ["alertStates"];
 const SETTINGS_OPEN_KEYS = { counters:"any", costCenters:"financeiro" };

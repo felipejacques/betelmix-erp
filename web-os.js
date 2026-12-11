@@ -79,7 +79,7 @@ W.osCheck = (c, o, n) => {
     if (!o) return n.tipo === "extra" && lc(n.responsavel) === me() && myOsIds().has(n.osId) ? null : "Somente a gestão cria atividades previstas.";
     if (!isOwner(o)) return "Esta atividade não está atribuída a você.";
     if (!SIT_OWNER_EDIT.includes(o.situacao || "afazer")) return o.situacao === "revisao" ? "Atividade aguardando revisão." : "Atividade finalizada.";
-    const locked = ATV_MANAGER_FIELDS.concat(o.tipo === "extra" ? [] : ["titulo", "descricao", "prazo"]);
+    const locked = ATV_MANAGER_FIELDS.concat(o.tipo === "extra" ? [] : ["titulo", "descricao", "prazo", "programada"]);
     for (const k of locked) if (!same(o[k], n[k])) return "Campo reservado à gestão.";
     if (!["afazer", "execucao", "revisao", "correcao"].includes(n.situacao || "afazer") || (n.situacao === "correcao" && o.situacao !== "correcao")) return "Somente a gestão finaliza ou devolve atividades.";
     return null;
@@ -246,12 +246,14 @@ function vQuadro() {
     return `<button type="button" class="osx-card ${UI.oqSel === a.id ? "sel" : ""}" data-a="osxOpen" data-id="${esc(a.id)}">
       <div class="osx-card-top"><b>${esc(o?.numero || "O.S.")}</b><span class="osx-mod osx-m-${esc(o?.modalidade || "campo")}">${esc(modalLabel(o))}</span>${a.tipo === "extra" ? `<span class="osx-mod">Extra</span>` : ""}${o?.rascunho ? `<span class="osx-mod osx-warn">Rascunho</span>` : ""}<span class="sp"></span>${sitPill(a.situacao)}</div>
       <div class="osx-card-t">${esc(a.titulo || "Atividade")}</div>
-      <div class="osx-card-m"><span>${esc(clientName(o))}</span>${o?.tipo ? `<span>${esc(label(OS_TYPES, o.tipo))}</span>` : ""}<span>👤 ${esc(nameOf(a.responsavel))}</span>${mgr ? `<span>${osResp(o) ? "Resp. O.S.: " + esc(nameOf(o.responsavel)) : `<span class="osx-warn">O.S. sem responsável</span>`}</span>` : ""}<span class="${late ? "neg" : ""}">📅 ${a.prazo ? fmt(a.prazo) : "sem prazo"}${late ? " · atrasada" : ""}</span></div>
+      <div class="osx-card-m"><span>${esc(clientName(o))}</span>${o?.tipo ? `<span>${esc(label(OS_TYPES, o.tipo))}</span>` : ""}<span>👤 ${esc(nameOf(a.responsavel))}</span>${atvProg(a) ? `<span>📆 ${fmt(atvProg(a))}</span>` : ""}${mgr ? `<span>${osResp(o) ? "Resp. O.S.: " + esc(nameOf(o.responsavel)) : `<span class="osx-warn">O.S. sem responsável</span>`}</span>` : ""}<span class="${late ? "neg" : ""}">📅 ${a.prazo ? fmt(a.prazo) : "sem prazo"}${late ? " · atrasada" : ""}</span></div>
       ${a.situacao === "correcao" && a.correcao?.texto ? `<div class="osx-card-c">Correção: ${esc(a.correcao.texto)}</div>` : ""}</button>`; };
   const split = tab === "atv" && wide() && UI.oqSel && byId("osAtv", UI.oqSel);
   const body = tab === "mat" ? matPoderHTML() : (list.length ? `<div class="osx-list">${list.map(card).join("")}</div>`
     : emptyBox(all ? "Nenhuma atividade com estes filtros." : mgr ? "Nenhuma atividade ainda. Abra uma O.S., escolha o responsável e atribua as atividades." : "Nenhuma atividade atribuída a você no momento."));
-  return `<div class="ph"><div><h1>Quadro de atividades</h1><div class="sub">${mgr ? "Todas as atividades das ordens de serviço: campo, galpão e Munck." : "As atividades atribuídas a você, com o número da O.S. e o que precisa para executar."}</div></div><span class="sp"></span>${isEd() ? `<button class="btn primary" data-a="osxNewOS">${ic("plus")}Nova O.S.</button>` : ""}</div>
+  const nSol = mgr ? 0 : solUnreadMine().length;
+  return `<div class="ph"><div><h1>${mgr ? "Quadro de atividades" : "Minhas atividades"}</h1><div class="sub">${mgr ? "Todas as atividades das ordens de serviço: campo, galpão e Munck." : "As atividades atribuídas a você, com o número da O.S. e o que precisa para executar."}</div></div><span class="sp"></span>${isEd() ? `<button class="btn primary" data-a="osxNewOS">${ic("plus")}Nova O.S.</button>` : ""}</div>${areaTabs("atividades")}
+  ${nSol ? `<div class="banner"><b>${nSol} solicitação(ões) com resposta nova.</b> <button type="button" class="btn sm" data-a="nav" data-v="solicitacoes">Ver respostas</button></div>` : ""}
   ${uploadStatus()}
   ${semResp.length ? `<div class="banner osx-warnbox"><b>${semResp.length} O.S. em aberto sem responsável.</b> ${semResp.slice(0, 6).map(o => `<button type="button" class="link-btn" data-a="openOS" data-id="${esc(o.id)}">${esc(o.numero)}</button>`).join(" ")}${semResp.length > 6 ? " …" : ""} <button type="button" class="btn sm" data-a="osxF2" data-k="osResp" data-v="__sem">Filtrar</button></div>` : ""}
   ${drafts.length ? `<div class="banner"><b>${drafts.length} O.S. em rascunho</b> (ainda não liberadas para execução: os colaboradores não as veem). ${drafts.slice(0, 6).map(o => `<button type="button" class="link-btn" data-a="openOS" data-id="${esc(o.id)}">${esc(o.numero)}</button>`).join(" ")}</div>` : ""}
@@ -284,7 +286,7 @@ function matPoderHTML() {
 function vAtv() { return vAtvHTML(UI.id, false); }
 function vAtvHTML(id, embedded) {
   const a = byId("osAtv", id), o = osOf(a);
-  const back = `<div class="row" style="margin-bottom:6px">${embedded ? `<button class="btn sm ghost" data-a="osxCloseSel">${ic("x")}Fechar</button>` : `<button class="btn sm ghost" data-a="nav" data-v="atividades">${ic("left")}Quadro de atividades</button>`}${o && isMgr() ? `<button class="btn sm ghost" data-a="openOS" data-id="${esc(o.id)}">Abrir ${esc(o.numero)}</button>` : ""}</div>`;
+  const back = `<div class="row" style="margin-bottom:6px">${embedded ? `<button class="btn sm ghost" data-a="osxCloseSel">${ic("x")}Fechar</button>` : `<button class="btn sm ghost" data-a="nav" data-v="atividades">${ic("left")}${isMgr() ? "Quadro de atividades" : "Minhas atividades"}</button>`}${o && isMgr() ? `<button class="btn sm ghost" data-a="openOS" data-id="${esc(o.id)}">Abrir ${esc(o.numero)}</button>` : ""}</div>`;
   if (!a || (!isMgr() && !isOwner(a))) return back + emptyBox("Atividade não encontrada ou sem permissão de acesso.");
   const ed = canEditAtv(a), mod = o?.modalidade || "campo", sig = sigState(a.id), extras = live(S.osAtv).filter(x => x.osId === a.osId && x.tipo === "extra" && (isMgr() || isOwner(x)) && x.id !== a.id);
   const partner = o && byId("partners", o.partnerId), tel = o?.contatoTelefone || (partner?.contatos || []).find(c => c.telefone)?.telefone || "";
@@ -304,6 +306,7 @@ function vAtvHTML(id, embedded) {
     <div><span>Contato</span><b>${esc(o?.contato || "—")}${tel ? ` · <a href="tel:${esc(digits(tel))}">${esc(tel)}</a>` : ""}</b></div>
     <div><span>Responsável pela atividade</span><b>${esc(nameOf(a.responsavel))}</b></div>
     ${o?.responsavel ? `<div><span>Responsável pela O.S.</span><b>${esc(nameOf(o.responsavel))}</b></div>` : ""}
+    <div><span>Data programada</span><b>${atvProg(a) ? fmt(atvProg(a)) + (a.programada ? "" : " (da O.S.)") : "—"}</b></div>
     <div><span>Prazo</span><b>${a.prazo ? fmt(a.prazo) : "—"}</b></div>
     ${o?.equipamentoTxt || o?.setor || o?.projetoInterno ? `<div><span>Equipamento / setor / projeto</span><b>${esc([o.equipamentoTxt, o.setor, o.projetoInterno].filter(Boolean).join(" · "))}</b></div>` : ""}
   </div>
@@ -369,7 +372,7 @@ function reviewPanel(a) {
   const ed = a.situacao !== "finalizada", rv = a.revisao || {}, ac = a.aprovacaoComercial || {};
   return `<section class="sec osx-review"><h2>Revisão da gestão</h2>
    <div class="row" style="flex-wrap:wrap;gap:8px">${sitPill(a.situacao)}${a.revisao?.em ? `<span class="muted">Última revisão: ${esc(nameOf(a.revisao.por))} em ${fmtDT(a.revisao.em)}</span>` : ""}</div>
-   ${ed ? `<div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px"><button class="btn" data-a="osxReturn" data-id="${esc(a.id)}">Devolver para correção</button><label class="f" style="min-width:180px">Responsável<select class="in" data-c="osxResp" data-id="${esc(a.id)}">${assigneeOpts(a.responsavel)}</select></label><label class="f">Prazo<input class="in" type="date" value="${esc(a.prazo || "")}" data-c="osxAtvF" data-id="${esc(a.id)}" data-k="prazo"></label><label class="f">Situação<select class="in" data-c="osxAtvF" data-id="${esc(a.id)}" data-k="situacao">${opts(SIT.filter(([k]) => k !== "finalizada" && k !== "correcao"), a.situacao)}</select></label></div>` : ""}
+   ${ed ? `<div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px"><button class="btn" data-a="osxReturn" data-id="${esc(a.id)}">Devolver para correção</button><label class="f" style="min-width:150px">Data programada<input class="in" type="date" value="${esc(a.programada || "")}" data-c="osxAtvProg" data-id="${esc(a.id)}" data-k="programada"></label><label class="f" style="min-width:150px">Prazo<input class="in" type="date" value="${esc(a.prazo || "")}" data-c="osxAtvProg" data-id="${esc(a.id)}" data-k="prazo"></label><label class="f" style="min-width:180px">Responsável<select class="in" data-c="osxResp" data-id="${esc(a.id)}">${assigneeOpts(a.responsavel)}</select></label><label class="f">Prazo<input class="in" type="date" value="${esc(a.prazo || "")}" data-c="osxAtvF" data-id="${esc(a.id)}" data-k="prazo"></label><label class="f">Situação<select class="in" data-c="osxAtvF" data-id="${esc(a.id)}" data-k="situacao">${opts(SIT.filter(([k]) => k !== "finalizada" && k !== "correcao"), a.situacao)}</select></label></div>` : ""}
    ${a.tipo === "extra" ? `<div class="osx-extra-rev">
      <h3>Decisão sobre o serviço extra</h3>
      <div class="row" style="flex-wrap:wrap;gap:8px"><label class="f">Revisão<select class="in" data-c="osxRev" data-id="${esc(a.id)}" data-k="decisao" ${ed ? "" : "disabled"}>${opts(DECISAO, rv.decisao || "pendente")}</select></label>
@@ -935,9 +938,9 @@ Object.assign(A, {
   osxReturn: d => { const a = byId("osAtv", d.id); if (!a) return; modal({ title: "Devolver para correção", ok: "Devolver", body: `${fTa("texto", "O que precisa ser corrigido", "", 3)}<label class="row" style="gap:6px"><input type="checkbox" name="todas" value="1" checked> Devolver também as outras atividades deste responsável nesta O.S. que estão em revisão</label>`, onSubmit: f => { if (!f.texto.trim()) { toast("Descreva a correção."); return false; } const L = f.todas ? atvsOf(a.osId).filter(x => lc(x.responsavel) === lc(a.responsavel) && x.situacao === "revisao") : [a]; if (!L.includes(a)) L.push(a); L.forEach(x => putAtv(x.id, n => { n.situacao = "correcao"; n.correcao = { texto: f.texto.trim(), por: me(), porNome: W.me?.name || "", em: nowISO() }; })); toast("Devolvido para correção."); } }); },
   osxCommercial: d => { const a = byId("osAtv", d.id), ac = a?.aprovacaoComercial || {}; if (!a) return; modal({ title: "Aprovação comercial do serviço extra", ok: "Salvar", body: `<div class="muted">Registro separado da assinatura de ciência do atendimento.</div><div class="grid2">${fSel("status", "Situação", DECISAO, ac.status || "aprovado")}${fSel("forma", "Forma", FORMA, ac.forma || "whatsapp")}</div><div class="grid2">${fIn("cliente", "Aprovado por (cliente)", ac.cliente || "")}${fIn("em", "Data", ac.em || todayISO(), "date")}</div>${fIn("valor", "Valor combinado (R$, opcional)", ac.valor ?? "", "number", 'min="0" step="0.01"')}${fTa("obs", "Observação", ac.obs || "", 2)}`, onSubmit: f => { putAtv(a.id, n => { n.aprovacaoComercial = { status: f.status, forma: f.forma, cliente: f.cliente.trim(), em: f.em, valor: f.valor === "" ? "" : r2(num(f.valor)), obs: f.obs.trim(), registradoPor: me(), registradoEm: nowISO() }; }, "Aprovação comercial registrada."); } }); },
   osxAddAtv: d => { const o = byId("sos", d.id); if (!o) return; refreshAssignees().then(() => { formModal("atv:" + o.id, { title: "Adicionar atividade prevista", ok: "Adicionar", restore: false,
-    body: `${fIn("titulo", "Atividade (serviço previsto)", "")}${fTa("descricao", "O que fazer (informações para a execução)", "", 3)}<div class="grid2">${respInput("responsavel", o.responsavel || "", "Responsável pela atividade")}${fIn("prazo", "Prazo", o.prazo || "", "date")}</div>${osResp(o) ? `<div class="muted">Sugerido o responsável pela O.S. (${esc(nameOf(o.responsavel))}). Troque se outra pessoa for executar.</div>` : ""}`,
+    body: `${fIn("titulo", "Atividade (serviço previsto)", "")}${fTa("descricao", "O que fazer (informações para a execução)", "", 3)}<div class="grid2">${respInput("responsavel", o.responsavel || "", "Responsável pela atividade")}${fIn("prazo", "Prazo", o.prazo || "", "date")}</div>${fIn("programada", "Data programada (aparece no calendário do responsável)", o.programada || "", "date")}${osResp(o) ? `<div class="muted">Sugerido o responsável pela O.S. (${esc(nameOf(o.responsavel))}). Troque se outra pessoa for executar.</div>` : ""}`,
     onSubmit: f => { if (!f.titulo.trim()) { toast("Informe a atividade."); return false; } const R = parseResp(f.responsavel); if (R.error || !R.email) { toast(R.error || "Escolha o responsável pela atividade."); return false; }
-      const n = { id: uid(), osId: o.id, tipo: "prevista", titulo: f.titulo.trim(), descricao: f.descricao.trim(), responsavel: R.email, responsavelNome: R.name, prazo: f.prazo, situacao: "afazer", execucoes: [], materiais: [], despesas: [], createdAt: nowISO(), criadoPor: me() };
+      const n = { id: uid(), osId: o.id, tipo: "prevista", titulo: f.titulo.trim(), descricao: f.descricao.trim(), responsavel: R.email, responsavelNome: R.name, prazo: f.prazo, programada: f.programada || "", situacao: "afazer", execucoes: [], materiais: [], despesas: [], createdAt: nowISO(), criadoPor: me() };
       Store.put("osAtv", n); dropDraft("atv:" + o.id); toast(`Atividade atribuída a ${R.name}${o.rascunho ? " (a O.S. ainda é rascunho: libere para execução)" : ""}.`); } }); }); },
   osxResp: d => { const o = byId("sos", d.id); if (!o) return; refreshAssignees().then(() => {
     const cur = osResp(o), L = atvsOf(o.id).filter(a => cur && lc(a.responsavel) === cur && a.situacao !== "finalizada");
@@ -1075,6 +1078,10 @@ viewHTML = function () {
   if (UI.view === "atv") return vAtv();
   if (UI.view === "categorias") return vCats();
   if (UI.view === "cobranca") return vCobranca();
+  if (UI.view === "calendario") return vCalendario();
+  if (UI.view === "solicitacoes") return vSolicitacoes();
+  if (UI.view === "caixa") return vCaixa();
+  if (UI.view === "solic") return vSolic();
   let h;
   if (UI.view === "os" && isMgr()) {
     // lista de O.S.: filtro por responsável, responsável abaixo do número e aviso das O.S. sem responsável
@@ -1472,6 +1479,146 @@ A.osxCobHist = d => { const g = cobGroup(d.k); if (g) cobHistModal(g); };
 A.osxCobFin = (d, el, e) => { e?.preventDefault?.(); const t = byId("finance", d.id); if (t && typeof financeModal === "function" && W.level("financeiro") >= 2) financeModal(t); else setView("financeiro"); };
 C.osxCobQ = el => { UI.cobQ = el.value; render(); };
 HASH.cobranca = "cobranca";
+/* ================= Área do colaborador: calendário e solicitações (1.4.0) ================= */
+const atvProg = a => a.programada || osOf(a)?.programada || "";
+const myAtvs = () => live(S.osAtv).filter(a => isOwner(a) && !osOf(a)?.rascunho);
+const DOW = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"], MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const solStaff = () => W.isAdmin() || W.level("solicitacoes") >= 1, solAgent = () => W.isAdmin() || W.level("solicitacoes") >= 2;
+function areaTabs(cur) {
+  if (isMgr() && cur === "atividades") return "";
+  const n = solUnreadMine().length;
+  const t = [["atividades", isMgr() ? "Quadro geral" : "Minhas atividades"], ["calendario", "Meu calendário"], ...(solStaff() ? [["caixa", "Caixa de solicitações"]] : [["solicitacoes", `Minhas solicitações${n ? ` <span class="cnt">${n}</span>` : ""}`]])];
+  return `<div class="osx-area" role="tablist">${t.map(([v, l]) => `<button type="button" role="tab" class="${cur === v ? "on" : ""}" data-a="nav" data-v="${v}">${l}</button>`).join("")}</div>`;
+}
+function vCalendario() {
+  const hoje = todayISO(), ym = UI.calM || hoje.slice(0, 7), [Y, M] = ym.split("-").map(Number), first = new Date(Y, M - 1, 1), dias = new Date(Y, M, 0).getDate();
+  const L = myAtvs(), porDia = {}; L.forEach(a => { const d = atvProg(a); if (d) (porDia[d] = porDia[d] || []).push(a); });
+  const sel = UI.calD && UI.calD.startsWith(ym) ? UI.calD : (hoje.startsWith(ym) ? hoje : ym + "-01");
+  const semData = L.filter(a => !atvProg(a) && a.situacao !== "finalizada").length;
+  const cells = []; for (let i = 0; i < first.getDay(); i++) cells.push(`<div class="osx-cal-c osx-cal-x"></div>`);
+  for (let d = 1; d <= dias; d++) { const iso = `${ym}-${String(d).padStart(2, "0")}`, A2 = porDia[iso] || [], late = A2.some(a => a.situacao !== "finalizada" && a.prazo && a.prazo < hoje);
+    cells.push(`<button type="button" class="osx-cal-c ${iso === hoje ? "hoje" : ""} ${iso === sel ? "sel" : ""} ${A2.length ? "tem" : ""}" data-a="osxCalDay" data-k="${iso}" aria-label="${d} de ${MESES[M - 1]}: ${A2.length} atividade(s)"><span class="n">${d}</span>${A2.length ? `<span class="osx-cal-dots">${A2.slice(0, 3).map(a => `<i class="osx-cal-d ${a.situacao === "finalizada" ? "fin" : late ? "late" : ""}"></i>`).join("")}${A2.length > 3 ? `<small>+${A2.length - 3}</small>` : ""}</span><span class="osx-cal-t">${A2.slice(0, 2).map(a => esc(osOf(a)?.numero || "") + " " + esc(a.titulo || "")).join("<br>")}</span>` : ""}</button>`); }
+  const doDia = (porDia[sel] || []).sort((a, b) => String(osOf(a)?.numero).localeCompare(String(osOf(b)?.numero)));
+  const card = a => { const o = osOf(a); return `<button type="button" class="osx-card" data-a="osxOpen" data-id="${esc(a.id)}"><div class="osx-card-top"><b>${esc(o?.numero || "O.S.")}</b><span class="osx-mod osx-m-${esc(o?.modalidade || "campo")}">${esc(modalLabel(o))}</span>${sitPill(a.situacao)}</div><div class="osx-card-t">${esc(a.titulo || "Atividade")}</div><div class="osx-card-m"><span>${esc(clientName(o))}</span>${a.programada ? "" : `<span class="muted">data da O.S.</span>`}${a.prazo ? `<span>Prazo ${fmt(a.prazo)}</span>` : ""}</div></button>`; };
+  const prev = new Date(Y, M - 2, 1), next = new Date(Y, M, 1), ymOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  return `<div class="ph"><div><h1>Meu calendário</h1><div class="sub">Suas atividades na data programada. Toque em um dia para ver o que está previsto.</div></div></div>${areaTabs("calendario")}
+   <div class="osx-cal-nav"><button type="button" class="btn sm" data-a="osxCalM" data-k="${ymOf(prev)}" aria-label="Mês anterior">‹</button><b>${MESES[M - 1].charAt(0).toUpperCase() + MESES[M - 1].slice(1)} de ${Y}</b><button type="button" class="btn sm" data-a="osxCalM" data-k="${ymOf(next)}" aria-label="Próximo mês">›</button><span class="sp"></span>${ym !== hoje.slice(0, 7) ? `<button type="button" class="btn sm ghost" data-a="osxCalM" data-k="${hoje.slice(0, 7)}">Hoje</button>` : ""}</div>
+   <div class="osx-cal-wrap"><div class="osx-cal">${DOW.map(d => `<div class="osx-cal-h">${d}</div>`).join("")}${cells.join("")}</div>
+   <div class="osx-cal-day"><h3>${fmt(sel)}${sel === hoje ? " · hoje" : ""}</h3>${doDia.length ? `<div class="osx-list">${doDia.map(card).join("")}</div>` : `<div class="muted">Nenhuma atividade sua programada para este dia.</div>`}
+   ${semData ? `<div class="muted" style="margin-top:10px">${semData} atividade(s) em aberto sem data programada: veja em <button type="button" class="link-btn" data-a="nav" data-v="atividades">${isMgr() ? "Quadro geral" : "Minhas atividades"}</button>.</div>` : ""}</div></div>`;
+}
+A.osxCalM = d => { UI.calM = d.k; UI.calD = ""; render(); };
+A.osxCalDay = d => { UI.calD = d.k; render(); if (!wide()) setTimeout(() => document.querySelector(".osx-cal-day")?.scrollIntoView({ behavior: "smooth", block: "start" }), 30); };
+C.osxAtvProg = el => { putAtv(el.dataset.id, n => { n[el.dataset.k] = el.value; }); };
+
+/* ---------- solicitações ---------- */
+const SOL_ST = [["aberta", "Aberta"], ["atendimento", "Em atendimento"], ["aguardando", "Aguardando informação"], ["concluida", "Concluída"]];
+const SOL_CATS = [["material", "Material ou ferramenta"], ["equipamento", "Equipamento ou manutenção"], ["seguranca", "Segurança e EPI"], ["os", "Dúvida sobre O.S. ou atividade"], ["rh", "RH e pessoal"], ["reembolso", "Reembolso ou despesa"], ["sistema", "Acesso ao sistema"], ["outro", "Outro"]];
+const SOL_TIPO = { complemento: "Complemento do solicitante", resposta: "Resposta da equipe", interna: "Anotação interna (só a equipe vê)", pedido_info: "Pedido de complemento", situacao: "Situação" };
+const solMsgs = id => live(S.solicMsg || []).filter(m => m.solicId === id).sort((a, b) => String(a.at || a.createdAt).localeCompare(String(b.at || b.createdAt)));
+const solDocs = id => live(S.docs).filter(d => d.reference === "solic:" + id);
+const solLast = s => solMsgs(s.id).filter(m => m.tipo !== "situacao").pop();
+const solPill = st => `<span class="osx-sit osx-sol-${esc(st)}">${esc(label(SOL_ST, st))}</span>`;
+const solHora = at => { const d = new Date(at); return isNaN(d) ? "" : d.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }); };
+// novidades: para o solicitante, mensagens da equipe (não internas) depois da última leitura; para a equipe, mensagens do solicitante
+function solUnreadMine() { const eu = me(); return live(S.solic || []).filter(s => lc(s.autor) === eu && s.status !== "concluida_lida" && solMsgs(s.id).some(m => lc(m.autor) !== eu && m.tipo !== "interna" && String(m.at) > String(s.lidoAutorEm || ""))); }
+function solNovasEquipe() { return live(S.solic || []).filter(s => s.status !== "concluida" && (!s.lidoEquipeEm || solMsgs(s.id).some(m => lc(m.autor) === lc(s.autor) && String(m.at) > String(s.lidoEquipeEm)))); }
+function solVinculoTxt(s) { const a = s.atvId && byId("osAtv", s.atvId), o = byId("sos", s.osId || a?.osId); return o ? `${o.numero}${a ? " · " + (a.titulo || "atividade") : ""}` : s.osNumero ? s.osNumero + (s.atvTitulo ? " · " + s.atvTitulo : "") : ""; }
+function vSolicitacoes() {
+  const eu = me(), L = live(S.solic || []).filter(s => lc(s.autor) === eu).sort((a, b) => String(b.ultimaMsgEm || b.abertaEm || b.createdAt).localeCompare(String(a.ultimaMsgEm || a.abertaEm || a.createdAt)));
+  const unread = new Set(solUnreadMine().map(s => s.id));
+  return `<div class="ph"><div><h1>Minhas solicitações</h1><div class="sub">Pedidos à equipe: material, dúvidas, equipamento, reembolso e outros. Você acompanha a situação e as respostas aqui.</div></div><span class="sp"></span><button class="btn primary" data-a="osxSolNew">${ic("plus")}Nova solicitação</button></div>${areaTabs("solicitacoes")}
+   ${L.length ? `<div class="osx-list">${L.map(s => `<button type="button" class="osx-card ${unread.has(s.id) ? "osx-sol-new" : ""}" data-a="osxSolOpen" data-id="${esc(s.id)}"><div class="osx-card-top"><b>${esc(s.assunto)}</b>${solPill(s.status)}${unread.has(s.id) ? `<span class="osx-mod osx-new">Nova resposta</span>` : ""}</div><div class="osx-card-m"><span>${esc(label(SOL_CATS, s.categoria) || "")}</span><span>Aberta em ${solHora(s.abertaEm || s.createdAt)}</span>${solVinculoTxt(s) ? `<span>${esc(solVinculoTxt(s))}</span>` : ""}</div></button>`).join("")}</div>`
+     : emptyBox("Você ainda não abriu solicitações. Use \"Nova solicitação\" para pedir algo à equipe, com ou sem O.S. vinculada.")}`;
+}
+function vCaixa() {
+  if (!solStaff()) return emptyBox("Sem permissão para a Caixa de solicitações.");
+  const tab = UI.solTab || "abertas", q = (UI.solQ || "").toLowerCase(), novas = new Set(solNovasEquipe().map(s => s.id));
+  const F = { abertas: s => s.status === "aberta" || s.status === "atendimento", aguardando: s => s.status === "aguardando", concluidas: s => s.status === "concluida", todas: () => true };
+  const all = live(S.solic || []), L = all.filter(F[tab] || F.todas).filter(s => !q || [s.assunto, s.descricao, s.autorNome, s.autor, solVinculoTxt(s)].join(" ").toLowerCase().includes(q)).sort((a, b) => (novas.has(b.id) - novas.has(a.id)) || String(b.ultimaMsgEm || b.abertaEm || "").localeCompare(String(a.ultimaMsgEm || a.abertaEm || "")));
+  return `<div class="ph"><div><h1>Caixa de solicitações</h1><div class="sub">Pedidos enviados pelos colaboradores. Responda, peça complemento, registre anotações internas e encerre.</div></div></div>${areaTabs("caixa")}
+   <div class="tabs">${[["abertas", "Em aberto"], ["aguardando", "Aguardando informação"], ["concluidas", "Concluídas"], ["todas", "Todas"]].map(([k, l]) => `<button class="${tab === k ? "on" : ""}" data-a="osxSolTab" data-k="${k}">${l} <span class="muted">${all.filter(F[k]).length}</span></button>`).join("")}</div>
+   <div class="osx-filters"><input class="in" placeholder="Buscar assunto, solicitante ou O.S.…" value="${esc(UI.solQ || "")}" data-c="osxSolQ"></div>
+   ${L.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>Solicitante</th><th>Aberta em</th><th>Assunto</th><th>Categoria</th><th>Situação</th><th>O.S.</th><th>Última mensagem</th></tr></thead><tbody>
+   ${L.map(s => { const u = solLast(s); return `<tr class="${novas.has(s.id) ? "osx-sol-newrow" : ""}"><td>${esc(s.autorNome || nameOf(s.autor))}</td><td>${solHora(s.abertaEm || s.createdAt)}</td><td><a href="#" data-a="osxSolOpen" data-id="${esc(s.id)}" style="color:var(--ink);font-weight:600">${esc(s.assunto)}</a>${novas.has(s.id) ? ` <span class="osx-mod osx-new">Novo</span>` : ""}</td><td>${esc(label(SOL_CATS, s.categoria) || "")}</td><td>${solPill(s.status)}</td><td>${s.osId || s.atvId ? esc(solVinculoTxt(s)) : `<span class="muted">sem O.S.</span>`}</td><td>${u ? `${esc(u.autorNome || nameOf(u.autor))} · ${solHora(u.at)}` : "—"}</td></tr>`; }).join("")}</tbody></table></div>`
+     : emptyBox("Nenhuma solicitação nesta lista.")}`;
+}
+function vSolic() {
+  const s = byId("solic", UI.id), eu = me();
+  if (!s) return emptyBox("Solicitação não encontrada ou sem acesso.", `<button class="btn" data-a="nav" data-v="${solStaff() ? "caixa" : "solicitacoes"}">Voltar</button>`);
+  const dono = lc(s.autor) === eu, agent = solAgent(), staff = solStaff();
+  // marca como lida (o solicitante e quem atende registram a leitura no próprio pedido)
+  setTimeout(() => { const cur = byId("solic", s.id); if (!cur) return; const k = dono && !agent ? "lidoAutorEm" : agent ? "lidoEquipeEm" : ""; if (!k) return;
+    const last = solMsgs(s.id).filter(m => lc(m.autor) !== eu && m.tipo !== (dono ? "interna" : "")).map(m => String(m.at)).sort().pop() || "";
+    if (k === "lidoEquipeEm" && cur.lidoEquipeEm && last <= cur.lidoEquipeEm) return; if (k === "lidoAutorEm" && (!last || last <= String(cur.lidoAutorEm || ""))) return;
+    const n = clean(cur); n[k] = nowISO(); if (!W.clientCheck("solic", clean(cur), n)) { W.quiet = true; try { Store.put("solic", n); } finally { W.quiet = false; } } }, 50);
+  const M = solMsgs(s.id).filter(m => staff || m.tipo !== "interna"), D = solDocs(s.id), aberta = s.status !== "concluida";
+  const a = s.atvId && byId("osAtv", s.atvId), o = byId("sos", s.osId || a?.osId);
+  const vinc = o || a ? `${a ? `<button type="button" class="link-btn" data-a="osxOpen" data-id="${esc(a.id)}">${esc(solVinculoTxt(s))}</button>` : isMgr() ? `<button type="button" class="link-btn" data-a="openOS" data-id="${esc(o.id)}">${esc(o.numero)}</button>` : esc(o.numero)}` : s.osNumero ? esc(s.osNumero) : "Sem O.S. vinculada";
+  const msg = m => `<li class="osx-sol-m osx-sol-${esc(m.tipo)}"><div class="osx-sol-mh"><b>${esc(m.autorNome || nameOf(m.autor))}</b><span class="muted">${esc(SOL_TIPO[m.tipo] || m.tipo)} · ${solHora(m.at || m.createdAt)}</span></div>${m.tipo === "situacao" ? `<div>${m.de ? `${esc(label(SOL_ST, m.de))} → ` : ""}<b>${esc(label(SOL_ST, m.para))}</b></div>` : `<div class="osx-sol-txt">${esc(m.texto || "").replace(/\n/g, "<br>")}</div>`}</li>`;
+  const voltar = `<div class="row" style="margin-bottom:6px"><button class="btn sm ghost" data-a="nav" data-v="${staff ? "caixa" : "solicitacoes"}">${ic("left")}${staff ? "Caixa de solicitações" : "Minhas solicitações"}</button></div>`;
+  const acoesEquipe = agent ? `<section class="sec"><h2>Atender</h2><textarea class="in" id="osxSolTxt" rows="3" placeholder="Escreva a resposta, o pedido de complemento ou a anotação interna"></textarea>
+     <div class="row osx-sol-acts"><button class="btn primary" data-a="osxSolSend" data-k="resposta" data-id="${esc(s.id)}">Responder ao colaborador</button><button class="btn" data-a="osxSolSend" data-k="pedido_info" data-id="${esc(s.id)}">Pedir complemento</button><button class="btn" data-a="osxSolSend" data-k="interna" data-id="${esc(s.id)}">🔒 Anotação interna</button><span class="sp"></span>
+     <label class="f" style="min-width:190px">Situação<select class="in" data-c="osxSolSt" data-id="${esc(s.id)}">${opts(SOL_ST, s.status)}</select></label>${aberta ? `<button class="btn" data-a="osxSolClose" data-id="${esc(s.id)}">Encerrar</button>` : ""}</div>
+     <div class="muted">A anotação interna fica só para a equipe da Caixa de solicitações; o colaborador não a recebe.</div></section>` : "";
+  const acoesDono = dono && !agent ? (aberta ? `<section class="sec"><h2>${s.status === "aguardando" ? "Complementar o pedido (a equipe pediu mais informações)" : "Complementar o pedido"}</h2><textarea class="in" id="osxSolTxt" rows="3" placeholder="Escreva o complemento"></textarea>
+     <label class="f">Anexos (opcional)<input class="in" type="file" id="osxSolFiles" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.txt"></label>
+     <div class="row osx-sol-acts"><button class="btn primary" data-a="osxSolSend" data-k="complemento" data-id="${esc(s.id)}">Enviar complemento</button></div></section>` : `<div class="muted">Solicitação concluída. Se precisar de algo mais, abra uma nova solicitação.</div>`) : "";
+  return `${voltar}<div class="ph"><div><h1>${esc(s.assunto)}</h1><div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap">${solPill(s.status)}<span class="chip">${esc(label(SOL_CATS, s.categoria) || "Sem categoria")}</span><span class="chip">${esc(s.autorNome || nameOf(s.autor))}</span><span class="muted">Aberta em ${solHora(s.abertaEm || s.createdAt)}</span></div></div></div>
+   <section class="sec"><h2>Pedido</h2><div class="osx-kv"><div><span>Vínculo</span><b>${vinc}</b></div></div><div class="osx-sol-txt" style="margin-top:8px">${esc(s.descricao || "").replace(/\n/g, "<br>")}</div>
+    ${D.length ? `<h3 style="margin-top:10px">Anexos</h3><div class="osx-sol-docs">${D.map(d => `<button type="button" class="chip" data-a="osxSolDoc" data-id="${esc(d.id)}">📎 ${esc(d.fileName || "arquivo")}${d.pendingUpload ? " (enviando…)" : ""}</button>`).join(" ")}</div>` : ""}</section>
+   <section class="sec"><h2>Histórico</h2><ul class="osx-sol-tl">${M.map(msg).join("") || `<li class="muted">Sem mensagens.</li>`}</ul></section>${acoesEquipe}${acoesDono}`;
+}
+async function solAttach(id, files) { let n = 0; for (const f of files || []) { try { const d = await OneDriveSync.uploadDocument(f, "Solicitações", "solic:" + id); Store.put("docs", { ...d, createdAt: nowISO(), uploadedBy: me() }); n++; } catch (e) { toast(e.message || "Falha ao anexar " + f.name); } } return n; }
+function solMsgPut(s, tipo, texto) { const m = { id: uid(), solicId: s.id, solicAutor: s.autor, tipo, texto, autor: me(), autorNome: W.me?.name || me(), at: nowISO(), createdAt: nowISO() }; const e = W.clientCheck("solicMsg", null, m); if (e) { toast(e); return null; } Store.put("solicMsg", m); return m; }
+function solSet(s, fn) { const cur = byId("solic", s.id), n = clean(cur); fn(n); const e = W.clientCheck("solic", clean(cur), n); if (e) { toast(e); return false; } Store.put("solic", n); return true; }
+A.osxSolNew = () => {
+  const L = myAtvs().filter(a => a.situacao !== "finalizada"), osIds = [...new Set(myAtvs().map(a => a.osId))].concat(live(S.sos).filter(o => osResp(o) === me()).map(o => o.id));
+  const vinc = [...L.map(a => ["atv:" + a.id, `${osOf(a)?.numero || "O.S."} · ${a.titulo || "atividade"}`]), ...[...new Set(osIds)].map(id => byId("sos", id)).filter(Boolean).map(o => ["os:" + o.id, `${o.numero} (O.S. inteira) · ${clientName(o)}`])];
+  formModal("solnew", { title: "Nova solicitação", ok: "Enviar solicitação",
+    body: `${fIn("assunto", "Assunto", "")}${fSel("categoria", "Categoria", SOL_CATS, "material")}${fTa("descricao", "Descrição", "", 4)}
+      <label class="f">Vincular a uma atividade ou O.S. (opcional)<select class="in" name="vinculo"><option value="">Sem O.S. vinculada</option>${vinc.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("")}</select></label>
+      <label class="f">Anexos (opcional)<input class="in" type="file" id="osxSolNewFiles" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.txt"></label>`,
+    onSubmit: f => {
+      if (!f.assunto.trim() || !f.descricao.trim()) { toast("Informe assunto e descrição."); return false; }
+      const [k, vid] = String(f.vinculo || "").split(":"), a = k === "atv" ? byId("osAtv", vid) : null, o = k === "os" ? byId("sos", vid) : a ? osOf(a) : null;
+      const s = { id: uid(), autor: me(), autorNome: W.me?.name || me(), assunto: f.assunto.trim(), categoria: f.categoria, descricao: f.descricao.trim(), atvId: a?.id || "", atvTitulo: a?.titulo || "", osId: k === "os" ? o?.id || "" : "", osNumero: o?.numero || "", status: "aberta", abertaEm: nowISO(), ultimaMsgEm: nowISO(), ultimaMsgDe: me(), createdAt: nowISO() };
+      const e = W.clientCheck("solic", null, s); if (e) { toast(e); return false; }
+      const files = [...(document.getElementById("osxSolNewFiles")?.files || [])];
+      Store.put("solic", s); dropDraft("solnew"); solAttach(s.id, files).then(n => { toast(`Solicitação enviada${n ? ` com ${n} anexo(s)` : ""}.`); setView("solic", s.id); });
+    } });
+};
+A.osxSolOpen = (d, el, e) => { e?.preventDefault?.(); setView("solic", d.id); };
+A.osxSolTab = d => { UI.solTab = d.k; render(); };
+C.osxSolQ = el => { UI.solQ = el.value; render(); };
+A.osxSolDoc = d => W.openDoc ? W.openDoc(d.id) : toast("Abra pelo menu Documentos.");
+A.osxSolSend = async d => {
+  const s = byId("solic", d.id), txt = (document.getElementById("osxSolTxt")?.value || "").trim(); if (!s) return;
+  if (!txt) return toast(d.k === "interna" ? "Escreva a anotação." : "Escreva a mensagem.");
+  const files = d.k === "complemento" ? [...(document.getElementById("osxSolFiles")?.files || [])] : [];
+  if (!solMsgPut(s, d.k, txt)) return;
+  const novo = d.k === "pedido_info" ? "aguardando" : d.k === "resposta" && s.status === "aberta" ? "atendimento" : d.k === "complemento" && s.status === "aguardando" ? "atendimento" : s.status;
+  solSet(s, n => { n.status = novo; if (d.k !== "interna") { n.ultimaMsgEm = nowISO(); n.ultimaMsgDe = me(); } if (solAgent() && !n.atendente) { n.atendente = me(); n.atendenteNome = W.me?.name || me(); } if (solAgent()) n.lidoEquipeEm = nowISO(); });
+  const nf = files.length ? await solAttach(s.id, files) : 0;
+  toast({ resposta: "Resposta enviada ao colaborador.", pedido_info: "Pedido de complemento enviado; situação: Aguardando informação.", interna: "Anotação interna registrada (só a equipe vê).", complemento: `Complemento enviado${nf ? ` com ${nf} anexo(s)` : ""}.` }[d.k]); render();
+};
+C.osxSolSt = el => { const s = byId("solic", el.dataset.id); if (s && el.value !== s.status) { solSet(s, n => { n.status = el.value; }); toast(`Situação: ${label(SOL_ST, el.value)}.`); render(); } };
+A.osxSolClose = d => { const s = byId("solic", d.id); if (!s) return; modal({ title: "Encerrar solicitação", ok: "Encerrar", body: `${fTa("texto", "Mensagem final ao colaborador (opcional)", "", 3)}`, onSubmit: f => { if (f.texto.trim()) solMsgPut(s, "resposta", f.texto.trim()); solSet(s, n => { n.status = "concluida"; n.lidoEquipeEm = nowISO(); if (f.texto.trim()) { n.ultimaMsgEm = nowISO(); n.ultimaMsgDe = me(); } }); toast("Solicitação concluída."); setTimeout(render, 30); } }); };
+// espelho das regras do servidor para solicitações
+const SOL_OWNER_FIELDS = ["lidoAutorEm", "ultimaMsgEm", "ultimaMsgDe"], SOL_STAFF_FIELDS = ["status", "lidoEquipeEm", "atendente", "atendenteNome", "ultimaMsgEm", "ultimaMsgDe", "categoria"];
+const _osCheck = W.osCheck;
+W.osCheck = (c, o, n) => {
+  if (c === "solicMsg") { if (o) return "O histórico da solicitação não pode ser alterado."; if (!n) return null; const s = byId("solic", n.solicId); if (!s) return "Solicitação não encontrada.";
+    if (n.tipo === "complemento") return lc(s.autor) === me() || solAgent() ? null : "Só o solicitante complementa o pedido."; return solAgent() ? null : "Sem permissão para atender solicitações."; }
+  if (c === "solic") { if (!n || (n.deletedAt && !(o && o.deletedAt))) return "Solicitações não são excluídas; encerre como concluída.";
+    if (!o) return lc(n.autor) === me() ? null : "A solicitação deve ser aberta em seu nome.";
+    const allowed = solAgent() ? SOL_STAFF_FIELDS : lc(o.autor) === me() ? SOL_OWNER_FIELDS.concat(o.status === "aguardando" ? ["status"] : []) : [];
+    for (const k of new Set([...Object.keys(o), ...Object.keys(n)])) { if (k === "id" || k === "updatedAt" || same(o[k], n[k])) continue; if (!allowed.includes(k)) return "Sem permissão para alterar esta solicitação."; }
+    return null; }
+  if (c === "docs" && String((n || o)?.reference || "").startsWith("solic:")) { const s = byId("solic", String((n || o).reference).slice(6)); if (!n || (n.deletedAt && !(o && o.deletedAt))) return "Anexos de solicitações não são apagados."; return s && (lc(s.autor) === me() || solAgent()) ? null : "Sem permissão para anexar nesta solicitação."; }
+  return _osCheck(c, o, n);
+};
+HASH.calendario = "calendario"; HASH.solicitacoes = "solicitacoes"; HASH.caixa = "caixa"; DETAIL.solic = "solic-";
 // custos da O.S. passam a incluir despesas e horas registradas na execução
 if (typeof osCosts === "function") { const _oc = osCosts; osCosts = function (o) { const c = _oc(o), L = atvsOf(o.id), dep = L.reduce((t, a) => t + despTotal(a), 0), h = L.reduce((t, a) => t + execMin(a), 0) / 60, mo = h * num(S.settings.custoHora); return { ...c, dep: r2(c.dep + dep), mo: r2(c.mo + mo), horas: r2(c.horas + h), total: r2(c.total + dep + mo) }; }; }
 
@@ -1480,11 +1627,15 @@ render = function () {
   _render();
   try {
     const nav = document.querySelector("#side nav.nav:not(.side-foot)") || document.querySelector("#side .nav");
+    // os botões acrescentados pelo módulo são refeitos a cada desenho, para os contadores ficarem em dia
+    if (nav) nav.querySelectorAll('[data-v="atividades"],[data-v="calendario"],[data-v="caixa"],[data-v="solicitacoes"],[data-v="categorias"],[data-v="cobranca"]').forEach(el => el.remove());
     if (nav && !nav.querySelector('[data-v="atividades"]')) {
       const open = live(S.osAtv).filter(a => (isMgr() || isOwner(a)) && a.situacao !== "finalizada" && (isMgr() ? true : SIT_OWNER_EDIT.includes(a.situacao || "afazer"))).length;
-      const b = `<button class="${["atividades", "atv"].includes(UI.view) ? "on" : ""}" data-a="nav" data-v="atividades">${ic("tick")}<span>Quadro de atividades</span>${open ? `<span class="cnt">${open}</span>` : ""}</button>`;
+      const nS = solUnreadMine().length, nC = solStaff() ? solNovasEquipe().length : 0;
+      const extra = `<button class="${UI.view === "calendario" ? "on" : ""}" data-a="nav" data-v="calendario">${ic("doc")}<span>Meu calendário</span></button>` + (solStaff() ? `<button class="${["caixa", "solic"].includes(UI.view) ? "on" : ""}" data-a="nav" data-v="caixa">${ic("doc")}<span>Caixa de solicitações</span>${nC ? `<span class="cnt">${nC}</span>` : ""}</button>` : `<button class="${["solicitacoes", "solic"].includes(UI.view) ? "on" : ""}" data-a="nav" data-v="solicitacoes">${ic("doc")}<span>Minhas solicitações</span>${nS ? `<span class="cnt">${nS}</span>` : ""}</button>`);
+      const b = `<button class="${["atividades", "atv"].includes(UI.view) ? "on" : ""}" data-a="nav" data-v="atividades">${ic("tick")}<span>${isMgr() ? "Quadro de atividades" : "Minhas atividades"}</span>${open ? `<span class="cnt">${open}</span>` : ""}</button>`;
       const first = nav.querySelector('[data-v="painel"]');
-      if (first) first.insertAdjacentHTML("afterend", b); else nav.insertAdjacentHTML("afterbegin", b);
+      if (first) first.insertAdjacentHTML("afterend", b + extra); else nav.insertAdjacentHTML("afterbegin", b + extra);
     }
     if (nav && !nav.querySelector('[data-v="categorias"]') && (W.level("catalogo") >= 1 || W.level("estoque") >= 1)) {
       const anchor = nav.querySelector('[data-v="estoque"]') || nav.querySelector('[data-v="catalogo"]'), n = unclassified().length;
