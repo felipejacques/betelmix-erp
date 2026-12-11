@@ -11,7 +11,7 @@ const MAX_UPLOAD_MB = Number(CFG.maxUploadMb || 20);
 const DEVICE_ONLY_SETTINGS = ["theme", "taskSort"];
 const MASS_DELETE_LIMIT = 25;
 // coleções da execução de O.S. (atividades e assinaturas) que só existem na versão web
-for (const c of ["osAtv", "osAss", "itemCats", "solic", "solicMsg"]) { if (!COLLS.includes(c)) COLLS.push(c); if (!S[c]) S[c] = []; }
+for (const c of ["osAtv", "osAss", "itemCats", "solic", "solicMsg", "reqs"]) { if (!COLLS.includes(c)) COLLS.push(c); if (!S[c]) S[c] = []; }
 
 /* ---------- espelho das regras do servidor (Code.gs) ---------- */
 const MODULE_COLLS = { financeiro:["finance"], relatorios:[], crm:["opps"], parceiros:["partners"], orcamentos:["quotes"], vendas:["sales"], projetos:["projects"], tarefas:["tasks","taskRules","boards"], catalogo:["items","itemCats"], os:["sos","osAtv","osAss"], ativos:["assets"], documentos:["docs"], fabricacao:["mos"], compras:["prs","pos"], estoque:["moves"], ajustes:["settings"], solicitacoes:[] };

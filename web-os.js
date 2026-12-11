@@ -327,7 +327,7 @@ function vAtvHTML(id, embedded) {
   <section class="sec" id="osxSec-fotos"><h2>Fotos e anexos do atendimento<span class="sp"></span>${ed ? `<button class="btn sm primary" data-a="osxPhoto" data-id="${esc(a.id)}">${ic("plus")}Adicionar anexo</button>` : ""}</h2>
    ${photoGrid(fotosOf(a.id), ed, { review: isEd(), empty: "Nenhuma foto. Fotografe o atendimento e os materiais levados e trazidos." })}</section>
 
-  <section class="sec" id="osxSec-materiais"><h2>Materiais e insumos<span class="sp"></span>${ed ? `<button class="btn sm primary" data-a="osxMat" data-id="${esc(a.id)}">${ic("plus")}Adicionar material</button>` : ""}</h2>
+  <section class="sec" id="osxSec-materiais"><h2>Materiais e insumos<span class="sp"></span>${isOwner(a) && canEditAtv(a) ? `<button class="btn sm" data-a="osxReqNew" data-id="${esc(a.id)}">📦 Pedir ao almoxarifado</button>` : ""}${ed ? `<button class="btn sm primary" data-a="osxMat" data-id="${esc(a.id)}">${ic("plus")}Adicionar material</button>` : ""}</h2>
    ${W.level("estoque") >= 2 && mats.some(m => stockLine(m) && Math.abs(stockPending(a, m)) > 1e-9) ? `<div class="banner">Há retiradas ou devoluções ainda não lançadas no estoque. <button type="button" class="btn sm primary" data-a="osxStock" data-id="${esc(a.id)}">Lançar retirada/devolução no estoque</button></div>` : ""}
    ${mats.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>Item</th><th>Origem</th><th>Tipo</th><th class="num">Levado</th><th class="num">Aplicado</th><th class="num">Devolvido</th><th class="num">Saldo</th><th>Estoque</th><th>Responsável / data</th><th>Ações</th></tr></thead><tbody>
     ${mats.map(m => { const s = matSaldo(m), fotos = fotosOf(a.id).filter(d => d.vinculo?.id === m.id).length;
@@ -741,6 +741,7 @@ function stockPosted(a, m) { const key = `${a.id}:${m.id}`; return r2(S.moves.fi
 const stockTarget = m => r2(num(m.qtdSaida) - num(m.qtdDevolvida));
 const stockPending = (a, m) => r2(stockTarget(m) - stockPosted(a, m));
 function stockStatus(a, m) {
+  if (m.reqId && !W.isAdmin() && W.level("estoque") < 1) return `<span class="pos">entregue pelo almoxarifado (${esc(m.reqNumero || "")})</span>`;
   if (!stockLine(m)) return `<span class="muted">${m.origem === "cliente" ? "do cliente" : m.origem === "compra" ? "compra da O.S." : "fora do estoque"}</span>`;
   const p = stockPending(a, m), d = stockPosted(a, m);
   return Math.abs(p) < 1e-9 ? `<span class="pos">lançado (${fmtQ(d)})</span>` : `<span class="osx-warn">a lançar: ${p > 0 ? "saída " + fmtQ(p) : "devolução " + fmtQ(-p)}</span>`;
@@ -1074,8 +1075,12 @@ HASH.atividades = "atividades"; DETAIL.atv = "atv-"; HASH.categorias = "categori
 const insertAt = (h, marker, html, after) => { const i = h.indexOf(marker); return i < 0 ? h : after ? h.slice(0, i + marker.length) + html + h.slice(i + marker.length) : h.slice(0, i) + html + h.slice(i); };
 const _viewHTML = viewHTML;
 viewHTML = function () {
+  if (UI.view === "painel" && isColab()) return vMeuPainel();
+  if (UI.view === "pedidos") return vPedidos();
+  if (UI.view === "almoxarifado") return vAlmox();
+  if (UI.view === "pedido") return vPedido();
   if (UI.view === "atividades") return vQuadro();
-  if (UI.view === "atv") return vAtv();
+  if (UI.view === "atv") { const a0 = byId("osAtv", UI.id); if (a0 && (S.reqs || []).some(r => r.atvId === a0.id)) setTimeout(() => syncReqMats(byId("osAtv", a0.id)), 60); return vAtv(); }
   if (UI.view === "categorias") return vCats();
   if (UI.view === "cobranca") return vCobranca();
   if (UI.view === "calendario") return vCalendario();
@@ -1487,7 +1492,7 @@ const solStaff = () => W.isAdmin() || W.level("solicitacoes") >= 1, solAgent = (
 function areaTabs(cur) {
   if (isMgr() && cur === "atividades") return "";
   const n = solUnreadMine().length;
-  const t = [["atividades", isMgr() ? "Quadro geral" : "Minhas atividades"], ["calendario", "Meu calendário"], ...(solStaff() ? [["caixa", "Caixa de solicitações"]] : [["solicitacoes", `Minhas solicitações${n ? ` <span class="cnt">${n}</span>` : ""}`]])];
+  const t = [...(isColab() ? [["painel", "Início"]] : []), ["atividades", isMgr() ? "Quadro geral" : "Minhas atividades"], ["calendario", "Meu calendário"], [reqStaff() ? "almoxarifado" : "pedidos", reqStaff() ? "Pedidos de material" : "Meus pedidos"], ...(solStaff() ? [["caixa", "Caixa de solicitações"]] : [["solicitacoes", `Minhas solicitações${n ? ` <span class="cnt">${n}</span>` : ""}`]])];
   return `<div class="osx-area" role="tablist">${t.map(([v, l]) => `<button type="button" role="tab" class="${cur === v ? "on" : ""}" data-a="nav" data-v="${v}">${l}</button>`).join("")}</div>`;
 }
 function vCalendario() {
@@ -1619,6 +1624,157 @@ W.osCheck = (c, o, n) => {
   return _osCheck(c, o, n);
 };
 HASH.calendario = "calendario"; HASH.solicitacoes = "solicitacoes"; HASH.caixa = "caixa"; DETAIL.solic = "solic-";
+/* ================= Meu painel (colaborador) e pedidos ao almoxarifado (1.5.0) ================= */
+// colaborador: sem gestão de O.S. e sem módulos com indicadores da empresa
+const isColab = () => !W.isAdmin() && !isMgr() && ["financeiro", "relatorios", "crm", "vendas", "orcamentos", "compras", "estoque"].every(m => W.level(m) < 1);
+const reqStaff = () => W.isAdmin() || W.level("estoque") >= 1 || isMgr(), reqAgent = () => W.isAdmin() || W.level("estoque") >= 2;
+const REQ_ST = [["pendente", "Pendente"], ["separando", "Em separação"], ["parcial", "Entregue em parte"], ["entregue", "Entregue"], ["recusada", "Recusada"], ["cancelada", "Cancelada"]];
+const REQ_OPEN = ["pendente", "separando", "parcial"];
+const reqPill = st => `<span class="osx-sit osx-req-${esc(st)}">${esc(label(REQ_ST, st))}</span>`;
+const reqFalta = l => r2(num(l.qtd) - num(l.qtdEntregue));
+const mapsUrl = t => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(t)}`;
+function ondeHTML(o, full) {
+  if (!o) return "";
+  const mod = o.modalidade || "campo", lugar = mod === "galpao" ? "No galpão" + (o.setor ? " · " + o.setor : "") : (o.local || "Local a confirmar");
+  return `<div class="osx-onde osx-onde-${esc(mod)}"><span class="osx-mod osx-m-${esc(mod)}">${esc(modalLabel(o))}</span><b>📍 ${esc(lugar)}</b>${mod !== "galpao" && o.local ? ` <a href="${mapsUrl(o.local)}" target="_blank" rel="noopener" class="link-btn" data-stop="1">Abrir no mapa</a>` : ""}${full && o.contato ? `<span class="muted">Contato: ${esc(o.contato)}${o.contatoTelefone ? ` · <a href="tel:${esc(digits(o.contatoTelefone))}" class="link-btn">${esc(o.contatoTelefone)}</a>` : ""}</span>` : ""}</div>`;
+}
+function vMeuPainel() {
+  const hoje = todayISO(), sem = addDays(hoje, 7), L = myAtvs().filter(a => a.situacao !== "finalizada");
+  const atras = L.filter(a => a.prazo && a.prazo < hoje), atrasIds = new Set(atras.map(a => a.id));
+  const doDia = L.filter(a => atvProg(a) === hoje && !atrasIds.has(a.id)), prox = L.filter(a => atvProg(a) > hoje && atvProg(a) <= sem && !atrasIds.has(a.id)).sort((a, b) => atvProg(a).localeCompare(atvProg(b)));
+  const semData = L.filter(a => !atvProg(a) && !atrasIds.has(a.id)), passadas = L.filter(a => atvProg(a) && atvProg(a) < hoje && !atrasIds.has(a.id));
+  const card = a => { const o = osOf(a); return `<div class="osx-mp-card"><button type="button" class="osx-mp-open" data-a="osxOpen" data-id="${esc(a.id)}"><div class="osx-card-top"><b>${esc(o?.numero || "O.S.")}</b>${sitPill(a.situacao)}${atvProg(a) ? `<span class="muted">📆 ${fmt(atvProg(a))}</span>` : ""}${a.prazo ? `<span class="${a.prazo < hoje ? "osx-warn" : "muted"}">prazo ${fmt(a.prazo)}</span>` : ""}</div><div class="osx-card-t">${esc(a.titulo || "Atividade")}</div><div class="muted">${esc(clientName(o))}</div></button>${ondeHTML(o, true)}</div>`; };
+  const bloco = (t, L2, vazio) => `<section class="sec"><h2>${t} <span class="muted">${L2.length || ""}</span></h2>${L2.length ? `<div class="osx-mp-list">${L2.map(card).join("")}</div>` : `<div class="muted">${vazio}</div>`}</section>`;
+  const reqs = live(S.reqs || []).filter(r => lc(r.autor) === me()).sort((a, b) => String(b.criadoEm || b.createdAt).localeCompare(String(a.criadoEm || a.createdAt))).slice(0, 4);
+  const nS = solUnreadMine().length, emPoder = live(S.osAtv).filter(a => isOwner(a)).flatMap(a => a.materiais || []).filter(m => matPoder(m) > 1e-9).length;
+  return `<div class="ph"><div><h1>Olá, ${esc((W.me?.name || "").split(" ")[0] || "colaborador")}</h1><div class="sub">${fmt(hoje)} · suas atividades, onde vai ser o serviço e seus pedidos.</div></div></div>${areaTabs("painel")}
+   <div class="osx-mp-acts"><button class="btn primary" data-a="osxReqNew">📦 Pedir material ao almoxarifado</button><button class="btn" data-a="nav" data-v="calendario">📆 Abrir agenda</button><button class="btn" data-a="nav" data-v="solicitacoes">💬 Solicitações${nS ? ` <span class="cnt">${nS}</span>` : ""}</button>${emPoder ? `<button class="btn" data-a="osxGoMat">🧰 Materiais em meu poder (${emPoder})</button>` : ""}</div>
+   ${atras.length ? bloco("⚠️ Atrasadas", atras, "") : ""}${bloco("Hoje", doDia, "Nenhuma atividade programada para hoje.")}${bloco("Próximos 7 dias", prox, "Nada programado para os próximos dias.")}
+   ${passadas.length ? bloco("Programadas em dias anteriores e ainda abertas", passadas, "") : ""}${semData.length ? bloco("Sem data programada", semData, "") : ""}
+   <section class="sec"><h2>Meus pedidos de material<span class="sp"></span><button class="btn sm ghost" data-a="nav" data-v="pedidos">Ver todos</button></h2>${reqs.length ? reqs.map(reqLine).join("") : `<div class="muted">Nenhum pedido. Use "Pedir material ao almoxarifado" para retirar peças, insumos ou ferramentas.</div>`}</section>`;
+}
+A.osxGoMat = () => { UI.oq = { sit: "abertas", mod: "", resp: "", osResp: "", prazo: "", q: "", ...(UI.oq || {}), tab: "mat" }; setView("atividades"); };
+function reqLine(r) { return `<button type="button" class="osx-req-line" data-a="osxReqOpen" data-id="${esc(r.id)}"><span><b>${esc(r.numero)}</b> ${reqPill(r.status)}</span><span class="muted">${esc(r.destino || "")}</span><span class="muted">${(r.itens || []).map(l => `${fmtQ(l.qtd)} ${esc(l.unidade || "")} ${esc(l.nome || l.codigo || "")}`).join(" · ")}</span></button>`; }
+function reqDestinos(prefAtv) {
+  const L = myAtvs().filter(a => a.situacao !== "finalizada" && (a.situacao || "afazer") !== "revisao");
+  return [...L.map(a => { const o = osOf(a); return ["atv:" + a.id, `${o?.numero || "O.S."} · ${a.titulo || "atividade"} — ${o?.modalidade === "galpao" ? "galpão" : o?.local || clientName(o)}`]; }), ["galpao", "Galpão (uso interno, sem O.S.)"], ["outro", "Outro destino (descrever)"]];
+}
+A.osxReqNew = d => {
+  const its = live(S.items).filter(i => i.controlaEstoque && !i.deletedAt).sort((a, b) => String(a.codigo).localeCompare(String(b.codigo)));
+  if (!its.length) return toast("Nenhum item com controle de estoque cadastrado. Peça ao almoxarifado para cadastrar os itens.");
+  const dest = reqDestinos(), pre = d?.id ? "atv:" + d.id : dest[0]?.[0];
+  const txt = i => `${i.codigo} — ${i.nome}`, map = new Map(its.map(i => [txt(i).toLowerCase(), i]));
+  modal({ title: "Pedir material ao almoxarifado", ok: "Enviar pedido",
+    body: `<label class="f">Para onde vai o material<select class="in" name="destino" id="osxReqDest">${dest.map(([v, l]) => `<option value="${esc(v)}" ${v === pre ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+      <div id="osxReqOutro" hidden>${fIn("destinoTxt", "Descreva o destino", "")}</div>
+      <datalist id="osxReqItens">${its.map(i => `<option value="${esc(txt(i))}"></option>`).join("")}</datalist>
+      <div class="f"><span>Itens</span><div id="osxReqRows"></div><button type="button" class="btn sm" id="osxReqAdd">${ic("plus")}Adicionar item</button></div>
+      <div class="osx-g2">${fIn("precisaEm", "Preciso para", todayISO(), "date")}${fIn("obs", "Observação (opcional)", "")}</div>`,
+    onSubmit: f => {
+      const rows = [...document.querySelectorAll("#osxReqRows .osx-req-row")].map(r => ({ it: map.get(r.querySelector("input[list]").value.trim().toLowerCase()), raw: r.querySelector("input[list]").value.trim(), q: num(r.querySelector("input[type=number]").value) })).filter(x => x.raw || x.q);
+      if (!rows.length) { toast("Inclua ao menos um item."); return false; }
+      const bad = rows.find(x => !x.it); if (bad) { toast(`Escolha o item da lista: "${bad.raw || "item em branco"}".`); return false; }
+      if (rows.some(x => !(x.q > 0))) { toast("Informe a quantidade de cada item."); return false; }
+      const [k, id] = String(f.destino).split(":"), a = k === "atv" ? byId("osAtv", id) : null, o = a ? osOf(a) : null;
+      if (k === "outro" && !String(f.destinoTxt || "").trim()) { toast("Descreva o destino."); return false; }
+      const destino = a ? `${o?.numero || ""} · ${a.titulo || ""} — ${o?.modalidade === "galpao" ? "galpão" : (o?.local || clientName(o))}` : k === "galpao" ? "Galpão (uso interno)" + (f.destinoTxt ? " · " + f.destinoTxt.trim() : "") : String(f.destinoTxt).trim();
+      const r = { id: uid(), numero: `REQ-${todayISO().replace(/-/g, "").slice(2)}-${uid().slice(-4).toUpperCase()}`, autor: me(), autorNome: W.me?.name || me(), destinoTipo: a ? "atividade" : k, atvId: a?.id || "", atvTitulo: a?.titulo || "", osId: o?.id || "", osNumero: o?.numero || "", modalidade: o?.modalidade || "", destino, precisaEm: f.precisaEm, obs: String(f.obs || "").trim(),
+        itens: rows.map(x => ({ id: uid(), itemId: x.it.id, codigo: x.it.codigo, nome: x.it.nome, unidade: x.it.unidade || "", controle: x.it.controle || "", qtd: x.q, qtdEntregue: 0 })), entregas: [], status: "pendente", createdAt: nowISO() };
+      const e = W.clientCheck("reqs", null, r); if (e) { toast(e); return false; }
+      Store.put("reqs", r); toast(`Pedido ${r.numero} enviado ao almoxarifado.`); setTimeout(() => setView("pedido", r.id), 30);
+    } });
+  const box = document.getElementById("osxReqRows"), add = () => { box.insertAdjacentHTML("beforeend", `<div class="osx-req-row"><input class="in" list="osxReqItens" placeholder="Código ou nome do item" aria-label="Item"><input class="in" type="number" min="0" step="any" inputmode="decimal" placeholder="Qtd" aria-label="Quantidade"><span class="muted osx-req-un"></span><button type="button" class="btn sm ghost" aria-label="Remover item">${ic("x")}</button></div>`); };
+  box.addEventListener("click", e => { const b = e.target.closest("button"); if (b) b.closest(".osx-req-row").remove(); });
+  box.addEventListener("input", e => { const r = e.target.closest(".osx-req-row"), it = map.get(r.querySelector("input[list]").value.trim().toLowerCase()); r.querySelector(".osx-req-un").textContent = it ? it.unidade || "" : ""; });
+  document.getElementById("osxReqAdd").addEventListener("click", add); add();
+  const sel = document.getElementById("osxReqDest"), outro = document.getElementById("osxReqOutro"), sync = () => { outro.hidden = !(sel.value === "outro" || sel.value === "galpao"); outro.querySelector("label").firstChild.textContent = sel.value === "galpao" ? "Setor ou finalidade (opcional)" : "Descreva o destino"; };
+  sel.addEventListener("change", sync); sync();
+};
+function vPedidos() {
+  const L = live(S.reqs || []).filter(r => lc(r.autor) === me()).sort((a, b) => String(b.criadoEm || b.createdAt).localeCompare(String(a.criadoEm || a.createdAt)));
+  return `<div class="ph"><div><h1>Meus pedidos de material</h1><div class="sub">Peças, insumos e ferramentas pedidos ao almoxarifado, com o destino de cada um.</div></div><span class="sp"></span><button class="btn primary" data-a="osxReqNew">${ic("plus")}Novo pedido</button></div>${areaTabs("pedidos")}
+   ${L.length ? L.map(reqLine).join("") : emptyBox("Nenhum pedido ainda.")}`;
+}
+function vAlmox() {
+  if (!reqStaff()) return vPedidos();
+  const tab = UI.reqTab || "abertos", F = { abertos: r => REQ_OPEN.includes(r.status), entregues: r => r.status === "entregue", todos: () => true }, all = live(S.reqs || []);
+  const L = all.filter(F[tab] || F.todos).sort((a, b) => String(a.precisaEm || "9").localeCompare(String(b.precisaEm || "9")) || String(a.criadoEm || "").localeCompare(String(b.criadoEm || "")));
+  return `<div class="ph"><div><h1>Pedidos ao almoxarifado</h1><div class="sub">Pedidos de material dos colaboradores. Cada entrega dá saída no estoque com o destino (O.S., galpão ou outro).</div></div></div>
+   <div class="tabs">${[["abertos", "Em aberto"], ["entregues", "Entregues"], ["todos", "Todos"]].map(([k, l]) => `<button class="${tab === k ? "on" : ""}" data-a="osxReqTab" data-k="${k}">${l} <span class="muted">${all.filter(F[k]).length}</span></button>`).join("")}</div>
+   ${L.length ? L.map(reqCard).join("") : emptyBox("Nenhum pedido nesta lista.")}`;
+}
+function reqCard(r) {
+  const ag = reqAgent(), open = REQ_OPEN.includes(r.status), hoje = todayISO(), urg = open && r.precisaEm && r.precisaEm <= hoje;
+  return `<section class="sec osx-req ${urg ? "osx-req-urg" : ""}"><h2><a href="#" data-a="osxReqOpen" data-id="${esc(r.id)}" style="color:var(--ink)">${esc(r.numero)}</a> ${reqPill(r.status)}<span class="sp"></span><span class="muted" style="font-size:12.5px;font-weight:400">${esc(r.autorNome || nameOf(r.autor))} · ${solHora(r.criadoEm || r.createdAt)}${r.precisaEm ? ` · <span class="${urg ? "osx-warn" : ""}">para ${fmt(r.precisaEm)}</span>` : ""}</span></h2>
+   <div class="muted">Destino: <b style="color:var(--ink)">${esc(r.destino || "")}</b>${r.obs ? ` · ${esc(r.obs)}` : ""}</div>
+   <div class="tbwrap" style="border:0"><table class="tb"><thead><tr><th>Item</th><th class="num">Pedido</th><th class="num">Entregue</th><th class="num">Falta</th>${W.level("estoque") >= 1 || W.isAdmin() ? `<th class="num">Disponível</th>` : ""}</tr></thead><tbody>
+   ${(r.itens || []).map(l => `<tr><td>${esc(l.codigo || "")} ${esc(l.nome || "")}</td><td class="num">${fmtQ(l.qtd)} ${esc(l.unidade || "")}</td><td class="num">${fmtQ(l.qtdEntregue)}</td><td class="num">${reqFalta(l) > 0 ? fmtQ(reqFalta(l)) : "—"}</td>${W.level("estoque") >= 1 || W.isAdmin() ? `<td class="num ${stockOf(l.itemId).disp < reqFalta(l) ? "osx-warn" : ""}">${fmtQ(stockOf(l.itemId).disp)}</td>` : ""}</tr>`).join("")}</tbody></table></div>
+   ${ag && open ? `<div class="row" style="gap:8px;flex-wrap:wrap">${r.status === "pendente" ? `<button class="btn sm" data-a="osxReqSep" data-id="${esc(r.id)}">Em separação</button>` : ""}<button class="btn sm primary" data-a="osxReqDeliver" data-id="${esc(r.id)}">Entregar</button><button class="btn sm ghost" data-a="osxReqRefuse" data-id="${esc(r.id)}">Recusar</button></div>` : ""}</section>`;
+}
+function vPedido() {
+  const r = byId("reqs", UI.id); if (!r) return emptyBox("Pedido não encontrado ou sem acesso.", `<button class="btn" data-a="nav" data-v="${reqStaff() ? "almoxarifado" : "pedidos"}">Voltar</button>`);
+  const dono = lc(r.autor) === me();
+  return `<div class="row" style="margin-bottom:6px"><button class="btn sm ghost" data-a="nav" data-v="${dono && !reqStaff() ? "pedidos" : "almoxarifado"}">${ic("left")}${dono && !reqStaff() ? "Meus pedidos" : "Pedidos ao almoxarifado"}</button></div>${reqCard(r)}
+   ${(r.entregas || []).length ? `<section class="sec"><h2>Entregas</h2><ul class="osx-sol-tl">${r.entregas.map(e => `<li class="osx-sol-m"><div class="osx-sol-mh"><b>${esc(e.porNome || nameOf(e.por))}</b><span class="muted">${solHora(e.em)} · recebido por ${esc(e.recebidoPor || "")}</span></div><div>${(e.itens || []).map(x => { const l = (r.itens || []).find(y => y.id === x.lineId) || {}; return `${fmtQ(x.qtd)} ${esc(l.unidade || "")} ${esc(l.nome || "")}`; }).join(" · ")}${e.obs ? ` · ${esc(e.obs)}` : ""}</div></li>`).join("")}</ul></section>` : ""}
+   ${(r.historico || []).length ? `<section class="sec"><h2>Situações</h2><ul class="osx-sol-tl">${r.historico.map(h => `<li class="muted">${solHora(h.em)} · ${esc(h.porNome || nameOf(h.por))}: ${h.de ? esc(label(REQ_ST, h.de)) + " → " : ""}<b>${esc(label(REQ_ST, h.para))}</b>${h.motivo ? " · " + esc(h.motivo) : ""}</li>`).join("")}</ul></section>` : ""}
+   ${r.motivoRecusa ? `<div class="banner">Recusado: ${esc(r.motivoRecusa)}</div>` : ""}
+   ${dono && r.status === "pendente" ? `<button class="btn" data-a="osxReqCancel" data-id="${esc(r.id)}">Cancelar pedido</button>` : ""}`;
+}
+function reqSet(r, fn) { const cur = byId("reqs", r.id), n = clean(cur); fn(n); const e = W.clientCheck("reqs", clean(cur), n); if (e) { toast(e); return null; } Store.put("reqs", n); return n; }
+A.osxReqOpen = (d, el, e) => { e?.preventDefault?.(); setView("pedido", d.id); };
+A.osxReqTab = d => { UI.reqTab = d.k; render(); };
+A.osxReqSep = d => { const r = byId("reqs", d.id); if (r && reqSet(r, n => { n.status = "separando"; })) { toast("Pedido em separação."); render(); } };
+A.osxReqCancel = d => { const r = byId("reqs", d.id); if (r) confirmBox(`Cancelar o pedido ${esc(r.numero)}?`, () => { if (reqSet(r, n => { n.status = "cancelada"; })) toast("Pedido cancelado."); }, "Cancelar pedido"); };
+A.osxReqRefuse = d => { const r = byId("reqs", d.id); if (!r) return; modal({ title: `Recusar ${esc(r.numero)}`, ok: "Recusar", body: fTa("motivo", "Motivo (o colaborador verá)", "", 2), onSubmit: f => { if (!f.motivo.trim()) { toast("Informe o motivo."); return false; } if (reqSet(r, n => { n.status = "recusada"; n.motivoRecusa = f.motivo.trim(); })) toast("Pedido recusado."); } }); };
+A.osxReqDeliver = d => {
+  const r = byId("reqs", d.id); if (!r || !reqAgent()) return;
+  const L = (r.itens || []).filter(l => reqFalta(l) > 0);
+  modal({ title: `Entregar ${esc(r.numero)}`, ok: "Registrar entrega e dar saída",
+    body: `<div class="muted">Destino: <b>${esc(r.destino)}</b>. Cada quantidade entregue sai do estoque com este destino${r.atvId ? " e entra nos materiais da atividade do colaborador (retirado), para ele registrar o que aplicou e o que devolveu" : ""}.</div>
+      <div class="tbwrap" style="border:0"><table class="tb"><thead><tr><th>Item</th><th class="num">Falta</th><th class="num">Disponível</th><th class="num">Entregar agora</th></tr></thead><tbody>${L.map(l => { const disp = stockOf(l.itemId).disp; return `<tr><td>${esc(l.codigo)} ${esc(l.nome)}</td><td class="num">${fmtQ(reqFalta(l))} ${esc(l.unidade || "")}</td><td class="num ${disp < reqFalta(l) ? "osx-warn" : ""}">${fmtQ(disp)}</td><td class="num"><input class="in" style="max-width:110px" type="number" min="0" step="any" name="q_${esc(l.id)}" value="${Math.max(0, Math.min(reqFalta(l), disp))}"></td></tr>`; }).join("")}</tbody></table></div>
+      <div class="osx-g2">${fIn("recebidoPor", "Recebido por", r.autorNome || nameOf(r.autor))}${fIn("obs", "Observação", "")}</div>`,
+    onSubmit: f => {
+      const ent = L.map(l => ({ l, q: num(f["q_" + l.id]) })).filter(x => x.q > 0);
+      if (!ent.length) { toast("Informe ao menos uma quantidade."); return false; }
+      const over = ent.find(x => x.q > reqFalta(x.l) + 1e-9); if (over) { toast(`${over.l.nome}: mais do que falta entregar.`); return false; }
+      const sim = {}; for (const x of ent) { sim[x.l.itemId] = (sim[x.l.itemId] || 0) + x.q; if (sim[x.l.itemId] > stockOf(x.l.itemId).disp + 1e-9) { toast(`Saldo disponível insuficiente de ${x.l.nome}: há ${fmtQ(stockOf(x.l.itemId).disp)}.`); return false; } }
+      const moves = [];
+      for (const x of ent) {
+        const mv = postMove({ tipo: "saida", linhas: [{ itemId: x.l.itemId, qtd: x.q }], origem: { tipo: "requisicao", id: r.id, numero: r.osNumero || r.numero, req: r.numero, osId: r.osId || "", atvId: r.atvId || "", linha: r.atvId ? `${r.atvId}:rq-${x.l.id}` : "", destino: r.destino, solicitante: r.autor, recebidoPor: f.recebidoPor.trim() }, obs: `${r.numero} · ${r.destino} · recebido por ${f.recebidoPor.trim() || nameOf(r.autor)}` });
+        if (!mv) { toast(`Saída de ${x.l.nome} não lançada${moves.length ? "; as anteriores deste lote já foram lançadas e ficam registradas na entrega" : ""}.`); break; }
+        moves.push({ x, mv });
+      }
+      if (!moves.length) return false;
+      reqSet(r, n => { const done = new Map(moves.map(m => [m.x.l.id, m.x.q])); n.itens = n.itens.map(l => done.has(l.id) ? { ...l, qtdEntregue: r2(num(l.qtdEntregue) + done.get(l.id)) } : l);
+        n.entregas = [...(n.entregas || []), { itens: moves.map(m => ({ lineId: m.x.l.id, qtd: m.x.q })), moveIds: moves.map(m => m.mv.id), moveNums: moves.map(m => m.mv.numero), recebidoPor: f.recebidoPor.trim(), obs: f.obs.trim() }];
+        n.status = n.itens.every(l => reqFalta(l) <= 1e-9) ? "entregue" : "parcial"; });
+      const a = r.atvId && byId("osAtv", r.atvId); if (a) syncReqMats(a);
+      toast(`Entrega registrada: ${moves.map(m => m.mv.numero).join(", ")}.`); setTimeout(render, 30);
+    } });
+};
+// materiais entregues pelo almoxarifado entram na atividade como "retirado do estoque" (já lançado, sem duplicar)
+function syncReqMats(a) {
+  if (!a) return; const can = isEd() || (isOwner(a) && SIT_OWNER_EDIT.includes(a.situacao || "afazer")); if (!can) return;
+  const R = live(S.reqs || []).filter(r => r.atvId === a.id), add = [];
+  R.forEach(r => (r.itens || []).forEach(l => { if (!(num(l.qtdEntregue) > 0)) return; const mid = "rq-" + l.id, ex = (a.materiais || []).find(m => m.id === mid);
+    if (!ex || num(ex.qtdSaida) + 1e-9 < num(l.qtdEntregue)) add.push({ r, l, mid, ex }); }));
+  if (!add.length) return;
+  W.quiet = true; try { putAtv(a.id, n => { n.materiais = n.materiais || []; add.forEach(({ r, l, mid }) => { const i = n.materiais.findIndex(m => m.id === mid), it = byId("items", l.itemId);
+    if (i >= 0) n.materiais[i] = { ...n.materiais[i], qtdSaida: num(l.qtdEntregue) };
+    else n.materiais.push({ id: mid, item: l.nome || it?.nome || l.codigo, itemId: l.itemId, unidade: l.unidade || it?.unidade || "", data: todayISO(), origem: "betelmix", natureza: (l.controle || it?.controle) === "retornavel" ? "retornavel" : "consumivel", qtdSaida: num(l.qtdEntregue), qtdConsumida: "", qtdDevolvida: "", destino: "", obs: `Recebido do almoxarifado (${r.numero})`, responsavel: lc(a.responsavel), lancadoPor: "almoxarifado", reqId: r.id, reqNumero: r.numero }); }); }); } finally { W.quiet = false; }
+}
+// espelho das regras do servidor para pedidos
+const _osCheck2 = W.osCheck;
+W.osCheck = (c, o, n) => {
+  if (c !== "reqs") return _osCheck2(c, o, n);
+  if (!n || (n.deletedAt && !(o && o.deletedAt))) return "Pedidos de material não são excluídos; use cancelar ou recusar.";
+  if (!o) return lc(n.autor) === me() ? null : "O pedido deve ser feito em seu nome.";
+  if (reqAgent()) return null;
+  if (lc(o.autor) !== me()) return "Sem permissão para este pedido.";
+  return o.status === "pendente" && n.status === "cancelada" ? null : "Você só pode cancelar o pedido enquanto ele está pendente.";
+};
+HASH.pedidos = "pedidos"; HASH.almoxarifado = "almoxarifado"; DETAIL.pedido = "pedido-";
+
 // custos da O.S. passam a incluir despesas e horas registradas na execução
 if (typeof osCosts === "function") { const _oc = osCosts; osCosts = function (o) { const c = _oc(o), L = atvsOf(o.id), dep = L.reduce((t, a) => t + despTotal(a), 0), h = L.reduce((t, a) => t + execMin(a), 0) / 60, mo = h * num(S.settings.custoHora); return { ...c, dep: r2(c.dep + dep), mo: r2(c.mo + mo), horas: r2(c.horas + h), total: r2(c.total + dep + mo) }; }; }
 
@@ -1628,14 +1784,17 @@ render = function () {
   try {
     const nav = document.querySelector("#side nav.nav:not(.side-foot)") || document.querySelector("#side .nav");
     // os botões acrescentados pelo módulo são refeitos a cada desenho, para os contadores ficarem em dia
-    if (nav) nav.querySelectorAll('[data-v="atividades"],[data-v="calendario"],[data-v="caixa"],[data-v="solicitacoes"],[data-v="categorias"],[data-v="cobranca"]').forEach(el => el.remove());
+    if (nav) nav.querySelectorAll('[data-v="atividades"],[data-v="calendario"],[data-v="caixa"],[data-v="solicitacoes"],[data-v="categorias"],[data-v="cobranca"],[data-v="pedidos"],[data-v="almoxarifado"]').forEach(el => el.remove());
+    if (nav) { const pb = nav.querySelector('[data-v="painel"] span'); if (pb && isColab()) pb.textContent = "Início"; }
     if (nav && !nav.querySelector('[data-v="atividades"]')) {
       const open = live(S.osAtv).filter(a => (isMgr() || isOwner(a)) && a.situacao !== "finalizada" && (isMgr() ? true : SIT_OWNER_EDIT.includes(a.situacao || "afazer"))).length;
       const nS = solUnreadMine().length, nC = solStaff() ? solNovasEquipe().length : 0;
       const extra = `<button class="${UI.view === "calendario" ? "on" : ""}" data-a="nav" data-v="calendario">${ic("doc")}<span>Meu calendário</span></button>` + (solStaff() ? `<button class="${["caixa", "solic"].includes(UI.view) ? "on" : ""}" data-a="nav" data-v="caixa">${ic("doc")}<span>Caixa de solicitações</span>${nC ? `<span class="cnt">${nC}</span>` : ""}</button>` : `<button class="${["solicitacoes", "solic"].includes(UI.view) ? "on" : ""}" data-a="nav" data-v="solicitacoes">${ic("doc")}<span>Minhas solicitações</span>${nS ? `<span class="cnt">${nS}</span>` : ""}</button>`);
       const b = `<button class="${["atividades", "atv"].includes(UI.view) ? "on" : ""}" data-a="nav" data-v="atividades">${ic("tick")}<span>${isMgr() ? "Quadro de atividades" : "Minhas atividades"}</span>${open ? `<span class="cnt">${open}</span>` : ""}</button>`;
+      const nR = reqStaff() ? live(S.reqs || []).filter(r => r.status === "pendente").length : 0;
+      const ped = reqStaff() ? `<button class="${["almoxarifado", "pedido"].includes(UI.view) ? "on" : ""}" data-a="nav" data-v="almoxarifado">${ic("box")}<span>Pedidos de material</span>${nR ? `<span class="cnt">${nR}</span>` : ""}</button>` : `<button class="${["pedidos", "pedido"].includes(UI.view) ? "on" : ""}" data-a="nav" data-v="pedidos">${ic("box")}<span>Meus pedidos de material</span></button>`;
       const first = nav.querySelector('[data-v="painel"]');
-      if (first) first.insertAdjacentHTML("afterend", b + extra); else nav.insertAdjacentHTML("afterbegin", b + extra);
+      if (first) first.insertAdjacentHTML("afterend", b + extra + ped); else nav.insertAdjacentHTML("afterbegin", b + extra + ped);
     }
     if (nav && !nav.querySelector('[data-v="categorias"]') && (W.level("catalogo") >= 1 || W.level("estoque") >= 1)) {
       const anchor = nav.querySelector('[data-v="estoque"]') || nav.querySelector('[data-v="catalogo"]'), n = unclassified().length;
@@ -1650,7 +1809,7 @@ render = function () {
     if (!W._osxLanding && W.ready && W.me) { W._osxLanding = true; refreshAssignees(); refreshStaged().then(() => { if (W._osxStaged?.size) render(); });
       const deep = /^#(atv-|atividades)/.test(location.hash || "");
       if (deep && UI.view !== "atv" && /^#atv-/.test(location.hash)) { setView("atv", decodeURIComponent(location.hash.slice(5))); return; }
-      if (UI.view === "painel" && !deep && !isMgr() && W.level("financeiro") < 1) { setView("atividades"); return; } }
+      if (UI.view === "painel" && !deep && !isMgr() && !isColab() && W.level("financeiro") < 1) { setView("atividades"); return; } }
   } catch (e) { console.error(e); }
   setTimeout(loadThumbs, 30);
 };
