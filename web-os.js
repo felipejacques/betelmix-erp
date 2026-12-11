@@ -1113,7 +1113,8 @@ viewHTML = function () {
   if (UI.view === "os-det") { const o = byId("sos", UI.id); if (o) {
     if (o.saleId) h = insertAt(h, `<span class="chip" style="max-width:none">`, byId("sales", o.saleId) ? `<a href="#" class="chip" data-a="openSale" data-id="${esc(o.saleId)}">Venda ${esc(o.saleNumero || "")}${o.faturamento === "os" ? "" : " · faturada pela venda"}</a>` : `<span class="chip">Venda ${esc(o.saleNumero || "")}${o.faturamento === "os" ? "" : " · faturada pela venda"}</span>`);
     h = insertAt(h, `<span class="chip" style="max-width:none">`, `<span class="chip osx-respchip ${osResp(o) ? "" : "osx-warn"}" style="max-width:none">👤 ${osResp(o) ? esc(nameOf(o.responsavel)) : "Sem responsável"}${o.rascunho ? " · rascunho" : ""}</span>`);
-    if (isMgr()) { const i = h.indexOf("<fieldset"); const sec = osSection(o); h = i >= 0 ? h.slice(0, i) + sec + h.slice(i) : h + sec; } } }
+    if (isMgr()) { const i = h.indexOf("<fieldset"); const sec = osSection(o); h = i >= 0 ? h.slice(0, i) + sec + h.slice(i) : h + sec; }
+    h = h.replace(/<label class="f s4">Fotos antes e depois \(links, um por linha\)<textarea[^>]*id="os_fotos"[\s\S]*?<\/textarea><\/label>/, () => osPhotoBlock(o)); } }
   return h;
 };
 // cadastro do item: categoria, subcategoria e tipo de controle
@@ -1796,6 +1797,61 @@ function limitDash(html) {
   if (!R.querySelector(".dx-kpi, section.panel, section.cgrid")) R.append(document.createRange().createContextualFragment(`<div class="empty" style="margin-top:12px">Nenhum indicador liberado para o seu acesso. Use o menu ao lado para abrir as áreas em que você trabalha.</div>`));
   const d = document.createElement("div"); d.append(R); return d.innerHTML;
 }
+
+/* ================= Fotos na O.S. e ditado por voz (1.5.2) ================= */
+const OS_MOMENTO = [["antes", "Antes do serviço"], ["durante", "Durante o serviço"], ["depois", "Depois do serviço"], ["geral", "Geral"]];
+const osFotos = o => { const atv = new Set(live(S.osAtv).filter(a => a.osId === o.id).map(a => "osatv:" + a.id));
+  return live(S.docs).filter(d => !d.substituidoPor && (d.reference === "os:" + o.id || atv.has(d.reference)) && (/^image\//.test(d.mime || "") || /\.(jpe?g|png|webp|heic)$/i.test(d.fileName || ""))); };
+function osPhotoBlock(o) {
+  const L = osFotos(o), by = k => L.filter(d => (d.vinculo?.tipo || "geral") === k);
+  const grp = OS_MOMENTO.map(([k, l]) => { const g = k === "geral" ? L.filter(d => !["antes", "durante", "depois"].includes(d.vinculo?.tipo)) : by(k); return g.length ? `<div class="osx-osph-g"><div class="muted">${l} · ${g.length}</div>${photoGrid(g, false)}</div>` : ""; }).join("");
+  return `<div class="f s4 osx-osfotos"><span>Fotos antes e depois</span>${grp || `<div class="muted">Nenhuma foto ainda.</div>`}
+    ${isEd() ? `<button type="button" class="btn sm primary" data-a="osxOsPhoto" data-id="${esc(o.id)}">📷 Adicionar fotos (câmera ou galeria)</button>` : ""}
+    ${o.fotos ? `<details class="osx-oldlinks"><summary class="muted">Links de fotos registrados antes</summary><div style="white-space:pre-wrap;font-size:13px">${esc(o.fotos)}</div></details>` : ""}</div>`;
+}
+A.osxOsPhoto = d => {
+  const o = byId("sos", d.id); if (!o || !isEd()) return; W._osxOsFiles = [];
+  modal({ title: `Fotos da ${esc(o.numero || "O.S.")}`, ok: "Salvar fotos",
+    body: `<label class="f">Momento<select class="in" name="momento">${opts(OS_MOMENTO, "antes")}</select></label>${pickerHTML("foto", true)}<div id="osxOsPrev" class="osx-photos" style="margin-top:8px"></div>
+      <div class="muted">As fotos ficam salvas neste aparelho e são enviadas ao Google Drive em segundo plano.</div>`,
+    onSubmit: f => {
+      const files = W._osxOsFiles || []; if (!files.length) { toast("Tire ou escolha ao menos uma foto."); return false; }
+      files.forEach((x, i) => { const v = document.querySelector(`#mform [name="leg_${i}"]`)?.value; x._legenda = (v || "").trim(); });
+      W._osxOsFiles = []; const momento = f.momento;
+      (async () => { let n = 0; for (const x of files) { try { const fc = await compressImage(x); const dd = await window.OneDriveSync.uploadDocument(fc, "O.S. — fotos", "os:" + o.id);
+          const doc = { ...dd, legenda: x._legenda || label(OS_MOMENTO, momento), vinculo: { tipo: momento, id: "" }, noRelatorio: true, enviadoPor: me() };
+          const msg = W.clientCheck("docs", null, doc); if (msg) { toast(msg); continue; } Store.put("docs", doc); n++; } catch (e) { toast(e.message || String(e)); } }
+        if (n) toast(`${n} foto(s) salva(s). O envio ao Drive acontece em segundo plano.`); render(); })();
+    } });
+  const form = document.getElementById("mform"); if (!form) return;
+  bindPicker(form, "foto", fs => { W._osxOsFiles = [...W._osxOsFiles, ...fs]; const box = document.getElementById("osxOsPrev");
+    box.innerHTML = W._osxOsFiles.map((x, i) => `<figure class="osx-ph"><img src="${URL.createObjectURL(x)}" alt="prévia"><figcaption>${(x.size / 1048576).toFixed(1)} MB</figcaption><input class="in" name="leg_${i}" placeholder="Legenda (opcional)"></figure>`).join(""); });
+};
+
+// ditado: botão 🎤 nos campos de texto; a fala vira texto no próprio campo (reconhecimento de voz do navegador, precisa de internet)
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let micOn = null;
+function micStop() { if (!micOn) return; const m = micOn; micOn = null; try { m.rec.stop(); } catch (_) {} m.btn.classList.remove("on"); m.btn.setAttribute("aria-pressed", "false"); m.ta.dispatchEvent(new Event("change", { bubbles: true })); }
+function micStart(ta, btn) {
+  micStop(); const rec = new SpeechRec(); rec.lang = "pt-BR"; rec.continuous = true; rec.interimResults = true;
+  const base0 = ta.value; let fixo = base0 && !/\s$/.test(base0) ? base0 + " " : base0;
+  const st = { rec, ta, btn }; micOn = st; btn.classList.add("on"); btn.setAttribute("aria-pressed", "true");
+  rec.onresult = e => { let tmp = ""; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) { const tt = t.trim(); fixo += (fixo && !/\s$/.test(fixo) ? " " : "") + (fixo.trim() === "" || /[.!?]\s*$/.test(fixo) ? tt.charAt(0).toUpperCase() + tt.slice(1) : tt); } else tmp += t; }
+    ta.value = fixo + (tmp ? (fixo && !/\s$/.test(fixo) ? " " : "") + tmp : ""); ta.dispatchEvent(new Event("input", { bubbles: true })); };
+  rec.onerror = e => { if (micOn !== st) return; const m = { "not-allowed": "Permita o uso do microfone para ditar.", "service-not-allowed": "Permita o uso do microfone para ditar.", network: "O ditado precisa de internet.", "audio-capture": "Microfone não encontrado." }[e.error]; if (m) { toast(m); micStop(); } };
+  rec.onend = () => { if (micOn === st) { ta.value = fixo; try { rec.start(); } catch (_) { micStop(); } } };
+  try { rec.start(); toast("Pode falar. Toque no 🎤 de novo para parar."); } catch (_) { micStop(); }
+}
+function micDecorate(root) {
+  if (!SpeechRec) return;
+  (root || document).querySelectorAll("textarea:not([data-mic]), input.in[type=text][data-dictar]:not([data-mic])").forEach(ta => {
+    ta.dataset.mic = "1"; if (ta.disabled || ta.readOnly) return;
+    const b = document.createElement("button"); b.type = "button"; b.className = "osx-mic"; b.textContent = "🎤"; b.title = "Ditar por voz"; b.setAttribute("aria-label", "Ditar por voz"); b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); if (micOn && micOn.ta === ta) micStop(); else micStart(ta, b); });
+    const w = document.createElement("span"); w.className = "osx-micwrap"; ta.parentNode.insertBefore(w, ta); w.appendChild(ta); w.appendChild(b);
+  });
+}
+if (SpeechRec) { new MutationObserver(() => { if (micOn && !document.body.contains(micOn.ta)) micStop(); micDecorate(document); }).observe(document.body, { childList: true, subtree: true }); micDecorate(document); }
 
 // custos da O.S. passam a incluir despesas e horas registradas na execução
 if (typeof osCosts === "function") { const _oc = osCosts; osCosts = function (o) { const c = _oc(o), L = atvsOf(o.id), dep = L.reduce((t, a) => t + despTotal(a), 0), h = L.reduce((t, a) => t + execMin(a), 0) / 60, mo = h * num(S.settings.custoHora); return { ...c, dep: r2(c.dep + dep), mo: r2(c.mo + mo), horas: r2(c.horas + h), total: r2(c.total + dep + mo) }; }; }
