@@ -283,3 +283,12 @@ html.osx-noscroll,html.osx-noscroll body{overflow:hidden;overscroll-behavior:non
 }
 .osx-g2>*,.osx-g3>*{min-width:0}
 .osx-inl .in{flex:1 1 auto;min-width:0;width:auto}.osx-inl .btn{flex:0 0 auto;padding:0 8px}
+
+/* 1.3.2 importação de itens */
+.osx-imp-wide{max-width:min(1100px,96vw)!important;width:100%}
+.osx-imp-sum{margin:6px 0}
+.osx-imp-tb{max-height:46vh;overflow:auto;margin-top:6px}
+.osx-imp-tb td{font-size:12.5px;white-space:nowrap}
+.osx-imp-tb td:last-child{white-space:normal;min-width:200px}
+.osx-imp-erro td{color:var(--danger,#e5484d)}
+.osx-imp-ignora td{opacity:.6}

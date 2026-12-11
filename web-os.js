@@ -1091,6 +1091,7 @@ viewHTML = function () {
   else if (UI.view === "estoque" && catFilterOn()) { const keepM = S.moves; try { h = withItems(itemInCat, () => { if ((UI.stockTab || "saldos") === "movimentos") { const ids = new Set(live(S.items).filter(itemInCat).map(i => i.id)); S.moves = keepM.filter(m => (m.linhas || []).some(l => ids.has(l.itemId))); } return _viewHTML(); }); } finally { S.moves = keepM; } }
   else h = _viewHTML();
   if (UI.view === "catalogo" || UI.view === "estoque") { const bar = catFilterBar(UI.view); h = UI.view === "estoque" ? insertAt(h, `<div class="tabs">`, bar) : insertAt(h, `<div class="tbwrap">`, bar) === h ? insertAt(h, `<div class="panel empty">`, bar) : insertAt(h, `<div class="tbwrap">`, bar); }
+  if (UI.view === "catalogo" && W.level("catalogo") >= 2) h = insertAt(h, `<button class="btn primary" data-a="newItem">`, `<button class="btn" data-a="osxImport">Importar planilha</button>`);
   if (UI.view === "catalogo") live(S.items).forEach(i => { if (!i.catId) return; const a = `data-a="openItem" data-id="${i.id}" style="color:var(--ink);font-weight:500">${esc(i.nome)}</a>`; h = h.replace(a, a + `<div class="muted" style="font-size:12px">${esc(catPath(i))}</div>`); });
   if (UI.view === "venda" && isMgr()) { const sv = byId("sales", UI.id); if (sv && sv.tipoOrigem !== "fabricacao") {
     if (isEd() && sv.status !== "cancelada") h = insertAt(h, `<button class="btn sm" data-a="financeFromSale"`, `<button class="btn sm primary" data-a="osxSaleOS" data-id="${esc(sv.id)}">Gerar O.S.</button>`);
@@ -1187,6 +1188,168 @@ function saleOSSection(sv) {
    ${L.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>O.S.</th><th>Responsável</th><th>Tipo</th><th>Status</th><th>Faturamento</th></tr></thead><tbody>${L.map(o => `<tr><td><a href="#" data-a="openOS" data-id="${esc(o.id)}" style="color:var(--ink);font-weight:600">${esc(o.numero)}</a></td><td>${osResp(o) ? esc(nameOf(o.responsavel)) : `<span class="osx-warn">sem responsável</span>`}${o.rascunho ? " · rascunho" : ""}</td><td>${esc(modalLabel(o))} · ${esc(label(OS_TYPES, o.tipo))}</td><td>${esc(label(OS_STATUS, o.status))}</td><td>${o.faturamento === "os" ? "Pela O.S. · " + brl(o.valorCobrado) : "Pela venda"}</td></tr>`).join("")}</tbody></table></div>`
      : `<div class="muted">Nenhuma O.S. gerada. Use "Gerar O.S." para levar cliente, itens vendidos e prazo para a execução.</div>`}</section>`;
 }
+/* ---------------- Importação de itens por planilha (1.3.2) ----------------
+   Lê .xlsx (primeira aba), .csv/.txt ou texto colado do Excel. Mostra a conferência linha a linha
+   antes de gravar. Itens existentes (mesmo código) só são alterados se a opção for marcada.
+   Saldo inicial vira um único movimento de entrada "Saldo inicial importado", e só para item sem movimentos. */
+const IMP_COLS = {
+  codigo: ["codigo", "cod", "codigo-do-item", "sku", "referencia", "ref"],
+  nome: ["nome", "descricao", "item", "produto", "descricao-do-item", "nome-do-item", "material"],
+  unidade: ["unidade", "un", "und", "unid", "unidade-de-medida"],
+  categoria: ["categoria", "grupo", "familia"],
+  subcategoria: ["subcategoria", "subgrupo", "sub-categoria"],
+  controle: ["controle", "tipo-de-controle", "controle-no-estoque"],
+  tipo: ["tipo", "tipo-do-item"],
+  custo: ["custo", "custo-unitario", "preco-de-custo", "valor-de-custo", "custo-un"],
+  preco: ["preco", "preco-de-venda", "valor-de-venda", "preco-venda"],
+  saldo: ["saldo", "saldo-inicial", "estoque", "estoque-atual", "quantidade", "qtd", "qtde", "quant"],
+  estMin: ["estoque-minimo", "minimo", "est-min", "estoque-min"],
+  local: ["local", "localizacao", "endereco", "prateleira", "posicao"]
+};
+const IMP_LABEL = { codigo: "Código", nome: "Nome", unidade: "Unidade", categoria: "Categoria", subcategoria: "Subcategoria", controle: "Controle", tipo: "Tipo", custo: "Custo", preco: "Preço", saldo: "Saldo inicial", estMin: "Estoque mínimo", local: "Local" };
+const impNum = v => { if (v == null || v === "") return null; if (typeof v === "number") return v; let t = String(v).trim().replace(/^R\$\s*/i, "").replace(/\s/g, ""); if (!t) return null; if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); const n = Number(t); return Number.isFinite(n) ? n : NaN; };
+const impCtl = v => { const t = slugify(v || ""); if (!t) return ""; if (/aplic|peca/.test(t)) return "aplicada"; if (/consum|insumo/.test(t)) return "consumivel"; if (/retorn|ferrament|equip/.test(t)) return "retornavel"; return null; };
+const impTipo = v => { const t = slugify(v || ""); if (!t) return ""; if (/serv/.test(t)) return "servico"; if (/equip/.test(t)) return "equipamento"; if (/peca|compon/.test(t)) return "peca"; if (/prod|mater/.test(t)) return "produto"; return null; };
+
+function impCSV(text) {
+  text = text.replace(/^\uFEFF/, "");
+  const first = text.split(/\r?\n/).find(l => l.trim()) || "", cnt = c => first.split(c).length - 1;
+  const d = cnt("\t") > 0 ? "\t" : cnt(";") >= cnt(",") ? ";" : ",";
+  const rows = []; let row = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) { const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; continue; }
+    if (ch === '"' && cell === "") q = true; else if (ch === d) { row.push(cell); cell = ""; } else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; } else cell += ch; }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+async function impUnzip(buf) {
+  const v = new DataView(buf), u8 = new Uint8Array(buf); let e = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 70000); i--) if (v.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error("O arquivo não é uma planilha .xlsx válida.");
+  const n = v.getUint16(e + 10, true); let p = v.getUint32(e + 16, true); const files = {};
+  for (let k = 0; k < n; k++) {
+    const method = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true), nl = v.getUint16(p + 28, true), el = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), off = v.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl)); files[name] = { method, csize, off }; p += 46 + nl + el + cl;
+  }
+  return async name => { const f = files[name]; if (!f) return null; const lnl = v.getUint16(f.off + 26, true), lel = v.getUint16(f.off + 28, true), data = u8.subarray(f.off + 30 + lnl + lel, f.off + 30 + lnl + lel + f.csize);
+    if (f.method === 0) return new TextDecoder().decode(data);
+    if (f.method !== 8 || typeof DecompressionStream === "undefined") throw new Error("Este navegador não consegue abrir .xlsx. Salve a planilha como CSV.");
+    return await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text(); };
+}
+async function impXLSX(buf) {
+  const get = await impUnzip(buf), X = s => new DOMParser().parseFromString(s, "application/xml");
+  const wb = X(await get("xl/workbook.xml") || ""), sh = wb.getElementsByTagName("sheet")[0]; if (!sh) throw new Error("A planilha não tem abas.");
+  const rid = sh.getAttribute("r:id") || sh.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+  let path = "xl/worksheets/sheet1.xml"; const rels = await get("xl/_rels/workbook.xml.rels");
+  if (rels && rid) { const r = [...X(rels).getElementsByTagName("Relationship")].find(x => x.getAttribute("Id") === rid); if (r) { const t = r.getAttribute("Target"); path = t.startsWith("/") ? t.slice(1) : "xl/" + t.replace(/^\.\//, ""); } }
+  const ssx = await get("xl/sharedStrings.xml"), ss = ssx ? [...X(ssx).getElementsByTagName("si")].map(si => [...si.getElementsByTagName("t")].map(t => t.textContent).join("")) : [];
+  const ws = X(await get(path) || ""), rows = [], col = r => { let c = 0; for (const ch of r.replace(/\d+/g, "")) c = c * 26 + ch.charCodeAt(0) - 64; return c - 1; };
+  [...ws.getElementsByTagName("row")].forEach(rw => { const ri = Number(rw.getAttribute("r")) - 1, out = rows[ri] = [];
+    [...rw.getElementsByTagName("c")].forEach(c => { const t = c.getAttribute("t"), vv = c.getElementsByTagName("v")[0]?.textContent; let val;
+      if (t === "s") val = ss[Number(vv)] ?? ""; else if (t === "inlineStr") val = [...c.getElementsByTagName("t")].map(x => x.textContent).join(""); else if (t === "b") val = vv === "1" ? "sim" : "não"; else if (t === "str" || t === "e") val = vv ?? ""; else val = vv == null ? "" : Number(vv);
+      out[col(c.getAttribute("r"))] = val; }); });
+  return Array.from(rows, r => Array.from(r || [], x => x ?? ""));
+}
+async function impReadFile(file) {
+  const buf = await file.arrayBuffer(), head = new Uint8Array(buf.slice(0, 2));
+  if (head[0] === 0x50 && head[1] === 0x4b) return impXLSX(buf);
+  if (/\.xls$/i.test(file.name)) throw new Error("Formato .xls antigo: no Excel use Salvar como .xlsx ou CSV.");
+  let text; try { text = new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch (_) { text = new TextDecoder("windows-1252").decode(buf); }
+  return impCSV(text);
+}
+// conferência: transforma as linhas da planilha no que será gravado, sem gravar nada
+function impPlan(rows, opt) {
+  const res = { linhas: [], mapa: {}, erro: "", novos: 0, atualiza: 0, ignora: 0, erros: 0, saldos: 0, catsNovas: [] };
+  rows = rows.map((r, i) => { r = r || []; r.lin = i + 1; return r; }).filter(r => r.some(c => String(c).trim() !== ""));
+  if (!rows.length) { res.erro = "A planilha está vazia."; return res; }
+  const hi = rows.slice(0, 10).findIndex(r => r.some(c => IMP_COLS.codigo.includes(slugify(c))) && r.some(c => IMP_COLS.nome.includes(slugify(c))));
+  if (hi < 0) { res.erro = 'Não encontrei a linha de cabeçalho com as colunas "Código" e "Nome" nas 10 primeiras linhas.'; return res; }
+  rows[hi].forEach((c, i) => { const s = slugify(c); const k = Object.keys(IMP_COLS).find(k => IMP_COLS[k].includes(s)); if (k && res.mapa[k] == null) res.mapa[k] = i; });
+  const M = res.mapa, cel = (r, k) => M[k] == null ? "" : String(r[M[k]] ?? "").trim(), raw = (r, k) => M[k] == null ? "" : r[M[k]];
+  const porCod = new Map(live(S.items).map(i => [String(i.codigo || "").trim().toLowerCase(), i])), vistos = new Set();
+  const catsNovas = new Map(), achaCat = (nome, pai, L0) => { const s = slugify(nome); const L = pai ? subsOf(pai, true) : catsTop(true); const ex = L.find(c => slugify(c.nome) === s) || catsNovas.get((pai || "") + "|" + s); if (ex) return ex;
+    const pre = L.filter(c => slugify(c.nome).startsWith(s + "-")); if (pre.length === 1) { L0?.avisos.push(`"${nome}" entendido como "${pre[0].nome}"`); return pre[0]; } return null; };
+  const temMov = id => S.moves.some(m => (m.linhas || []).some(l => l.itemId === id));
+  rows.slice(hi + 1).forEach((r, k) => {
+    const L = { n: r.lin, codigo: cel(r, "codigo"), nome: cel(r, "nome"), avisos: [], erros: [] };
+    if (!L.codigo && !L.nome) return;
+    if (!L.codigo) L.erros.push("sem código"); if (!L.nome) L.erros.push("sem nome");
+    const key = L.codigo.toLowerCase(); if (L.codigo && vistos.has(key)) L.erros.push("código repetido na planilha"); vistos.add(key);
+    const nums = {}; ["custo", "preco", "saldo", "estMin"].forEach(f => { const x = impNum(raw(r, f)); if (Number.isNaN(x)) L.erros.push(`${IMP_LABEL[f]} inválido`); else nums[f] = x; });
+    if (nums.saldo != null && nums.saldo < 0) L.erros.push("saldo negativo");
+    if (nums.custo != null && nums.custo < 0) L.erros.push("custo negativo");
+    const tipo = impTipo(cel(r, "tipo")); if (tipo === null) L.avisos.push(`tipo "${cel(r, "tipo")}" não reconhecido`);
+    const ctl = impCtl(cel(r, "controle")); if (ctl === null) L.avisos.push(`controle "${cel(r, "controle")}" não reconhecido`);
+    let cat = null, sub = null; const cn = cel(r, "categoria"), sn = cel(r, "subcategoria");
+    if (cn) { cat = achaCat(cn, "", L); if (!cat) { if (opt.criarCats) { cat = { id: "cat-" + slugify(cn), nome: cn, paiId: "", novo: true }; catsNovas.set("|" + slugify(cn), cat); } else L.avisos.push(`categoria "${cn}" não existe`); } }
+    if (sn) { if (!cat) L.avisos.push("subcategoria sem categoria"); else { sub = achaCat(sn, cat.id, L); if (!sub) { if (opt.criarCats) { sub = { id: cat.id + "--" + slugify(sn), nome: sn, paiId: cat.id, novo: true }; catsNovas.set(cat.id + "|" + slugify(sn), sub); } else L.avisos.push(`subcategoria "${sn}" não existe`); } } }
+    const ex = porCod.get(key);
+    L.dados = { nome: L.nome, unidade: cel(r, "unidade"), tipo: tipo || "", controle: ctl || "", catId: cat?.id || "", subcatId: sub?.id || "", local: cel(r, "local"), ...Object.fromEntries(Object.entries(nums).filter(([, v]) => v != null)) };
+    if (L.erros.length) { L.acao = "erro"; res.erros++; }
+    else if (ex && !opt.atualizar) { L.acao = "ignora"; L.avisos.push("já existe no catálogo"); res.ignora++; }
+    else { L.acao = ex ? "atualiza" : "novo"; L.itemId = ex?.id; ex ? res.atualiza++ : res.novos++;
+      if (nums.saldo > 0) { if (!opt.podeEstoque) L.avisos.push("saldo não lançado: precisa do módulo Estoque em editar"); else if (ex && temMov(ex.id)) L.avisos.push("saldo não lançado: o item já tem movimentos (use ajuste de inventário)"); else { L.saldo = nums.saldo; res.saldos++; } } }
+    res.linhas.push(L);
+  });
+  res.catsNovas = [...catsNovas.values()].filter(c => res.linhas.some(l => l.acao !== "erro" && l.acao !== "ignora" && (l.dados.catId === c.id || l.dados.subcatId === c.id)));
+  return res;
+}
+function impPreview(P) {
+  if (P.erro) return `<div class="errbox">${esc(P.erro)}</div>`;
+  const cols = Object.keys(IMP_LABEL).filter(k => P.mapa[k] != null), falta = ["unidade", "categoria", "controle", "saldo"].filter(k => P.mapa[k] == null);
+  const tag = { novo: "Novo", atualiza: "Atualizar", ignora: "Ignorado", erro: "Erro" };
+  const L = P.linhas.slice(0, 300);
+  return `<div class="osx-imp-sum"><b>${P.novos}</b> novo(s) · <b>${P.atualiza}</b> a atualizar · <b>${P.ignora}</b> ignorado(s) · <b class="${P.erros ? "osx-warn" : ""}">${P.erros}</b> com erro · saldo inicial em <b>${P.saldos}</b>${P.catsNovas.length ? ` · ${P.catsNovas.length} categoria(s) nova(s)` : ""}</div>
+   <div class="muted">Colunas reconhecidas: ${cols.map(k => IMP_LABEL[k]).join(", ")}.${falta.length ? ` Sem coluna de ${falta.map(k => IMP_LABEL[k].toLowerCase()).join(", ")}.` : ""}</div>
+   <div class="tbwrap osx-imp-tb"><table class="tb"><thead><tr><th>Linha</th><th>Situação</th><th>Código</th><th>Nome</th><th>Un.</th><th>Categoria</th><th>Controle</th><th class="num">Custo</th><th class="num">Saldo</th><th>Observação</th></tr></thead><tbody>
+   ${L.map(l => `<tr class="osx-imp-${l.acao}"><td>${l.n}</td><td>${tag[l.acao]}</td><td>${esc(l.codigo)}</td><td>${esc(l.nome)}</td><td>${esc(l.dados.unidade)}</td><td>${esc([catName(l.dados.catId) || P.catsNovas.find(c => c.id === l.dados.catId)?.nome, catName(l.dados.subcatId) || P.catsNovas.find(c => c.id === l.dados.subcatId)?.nome].filter(Boolean).join(" › "))}</td><td>${esc(label(CONTROLE, l.dados.controle) || "")}</td><td class="num">${l.dados.custo != null ? brl(l.dados.custo) : ""}</td><td class="num">${l.saldo ? fmtQ(l.saldo) : ""}</td><td>${esc([...l.erros, ...l.avisos].join("; "))}</td></tr>`).join("")}
+   </tbody></table></div>${P.linhas.length > 300 ? `<div class="muted">Mostrando 300 de ${P.linhas.length} linhas.</div>` : ""}`;
+}
+function impApply(P, fonte) {
+  const T = nowISO(), ok = P.linhas.filter(l => l.acao === "novo" || l.acao === "atualiza"), saldo = [];
+  P.catsNovas.forEach(c => { if (!byId("itemCats", c.id)) Store.put("itemCats", { id: c.id, nome: c.nome, paiId: c.paiId || "", ativo: true, createdAt: T }); });
+  ok.forEach(l => { const d = l.dados;
+    if (l.acao === "novo") { const tipo = d.tipo || "produto", id = uid();
+      Store.put("items", { id, codigo: l.codigo, nome: d.nome, tipo, unidade: d.unidade || (tipo === "servico" ? "serv" : "un"), anexo: tipo === "servico" ? "III" : "II", preco: d.preco || 0, custo: d.custo || 0, subconjuntos: [], controlaEstoque: tipo !== "servico" && tipo !== "equipamento", catId: d.catId, subcatId: d.subcatId, controle: d.controle, estMin: d.estMin ?? "", local: d.local, createdAt: T, history: [{ at: T, text: `Cadastrado pela importação de ${fonte}` }] });
+      if (l.saldo) saldo.push({ itemId: id, qtd: l.saldo, custoUnit: d.custo || 0 }); }
+    else { const mud = []; mut("items", l.itemId, n => { const set = (k, v) => { if (v !== "" && v != null && n[k] !== v) { n[k] = v; mud.push(IMP_LABEL[k] || k); } };
+        set("nome", d.nome); set("unidade", d.unidade); if (d.tipo) set("tipo", d.tipo); set("controle", d.controle); set("catId", d.catId); set("subcatId", d.subcatId); set("local", d.local); set("custo", d.custo); set("preco", d.preco); set("estMin", d.estMin);
+        if (l.saldo && !n.controlaEstoque && n.tipo !== "servico") { n.controlaEstoque = true; } }, `Atualizado pela importação de ${fonte}`);
+      if (l.saldo) saldo.push({ itemId: l.itemId, qtd: l.saldo, custoUnit: d.custo ?? num(byId("items", l.itemId)?.custo) }); }
+  });
+  let mv = null; if (saldo.length) mv = postMove({ tipo: "entrada", linhas: saldo, origem: { tipo: "importacao", ref: fonte }, obs: `Saldo inicial importado de ${fonte}`, data: todayISO() });
+  return { itens: ok.length, saldo: saldo.length, mov: mv?.numero || "" };
+}
+function impModeloCSV() {
+  const csv = "\uFEFFCódigo;Nome;Unidade;Categoria;Subcategoria;Controle;Tipo;Custo;Preço;Saldo inicial;Estoque mínimo;Local\nROL-6205;Rolamento 6205 2RS;un;Mecânica;Rolamentos;Peça aplicada;Peça;35,90;;12;4;Prateleira A1\nGRX-01;Graxa EP2 (balde 20 kg);kg;Lubrificação;Graxas;Insumo consumível;Produto;28,50;;40;10;Almoxarifado\nCHV-TORQ;Chave de torque 1/2\";un;Ferramentas;Manuais;Ferramenta retornável;Produto;890;;1;;Ferramentaria\n";
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" })); a.download = "modelo-importacao-itens.csv"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+A.osxImpModelo = () => impModeloCSV();
+A.osxImport = () => {
+  if (W.level("catalogo") < 2) return toast('Importar itens exige o módulo Produtos e serviços em "editar".');
+  const podeEstoque = W.level("estoque") >= 2; let rows = null, fonte = "", P = null;
+  modal({ title: "Importar itens de planilha", ok: "Gravar itens",
+    body: `<div class="muted">Planilha .xlsx (primeira aba) ou .csv, com uma linha de cabeçalho. Obrigatórias: <b>Código</b> e <b>Nome</b>. Opcionais: Unidade, Categoria, Subcategoria, Controle (peça aplicada, insumo consumível, ferramenta retornável), Tipo, Custo, Preço, Saldo inicial, Estoque mínimo, Local. <a href="#" data-a="osxImpModelo" style="color:var(--accent)">Baixar planilha modelo</a></div>
+      <label class="f">Arquivo<input class="in" type="file" id="osxImpFile" accept=".xlsx,.csv,.txt,text/csv"></label>
+      <details><summary class="muted" style="cursor:pointer">ou colar as linhas copiadas do Excel</summary><textarea class="in" id="osxImpPaste" rows="4" placeholder="Copie no Excel as linhas com o cabeçalho e cole aqui"></textarea></details>
+      <label class="osx-chk"><input type="checkbox" id="osxImpUpd"> Atualizar itens que já existem (mesmo código)</label>
+      ${canCats() ? `<label class="osx-chk"><input type="checkbox" id="osxImpCats" checked> Criar categorias e subcategorias que não existirem</label>` : ""}
+      ${podeEstoque ? "" : `<div class="banner">Seu acesso não inclui Estoque em "editar": os itens serão cadastrados, mas o saldo inicial não será lançado.</div>`}
+      <div id="osxImpPrev" class="muted">Escolha o arquivo para conferir antes de gravar. Nada é gravado até você confirmar.</div>`,
+    onSubmit: () => {
+      if (!P || P.erro) { toast("Escolha uma planilha válida."); return false; }
+      const n = P.novos + P.atualiza; if (!n) { toast("Nenhum item para gravar."); return false; }
+      const r = impApply(P, fonte); toast(`${r.itens} item(ns) gravado(s)${r.saldo ? `; saldo inicial de ${r.saldo} item(ns) no movimento ${r.mov}` : ""}.`); setTimeout(render, 30);
+    } });
+  const form = document.getElementById("mform"); if (!form) return;
+  const box = form.closest(".modal, .mbox, [role=dialog]") || form; box.classList.add("osx-imp-wide");
+  const prev = document.getElementById("osxImpPrev"), opt = () => ({ atualizar: document.getElementById("osxImpUpd").checked, criarCats: !!document.getElementById("osxImpCats")?.checked, podeEstoque });
+  const redo = () => { if (!rows) return; P = impPlan(rows.map(r => [...(r || [])]), opt()); prev.className = ""; prev.innerHTML = impPreview(P); };
+  document.getElementById("osxImpFile").addEventListener("change", async e => { const f = e.target.files[0]; if (!f) return; prev.className = "muted"; prev.textContent = "Lendo a planilha…";
+    try { rows = await impReadFile(f); fonte = f.name; redo(); } catch (err) { rows = null; P = null; prev.className = ""; prev.innerHTML = `<div class="errbox">${esc(err.message || "Não consegui ler o arquivo.")}</div>`; } });
+  document.getElementById("osxImpPaste").addEventListener("input", e => { const t = e.target.value; if (!t.trim()) return; rows = impCSV(t); fonte = "texto colado"; redo(); });
+  ["osxImpUpd", "osxImpCats"].forEach(id => document.getElementById(id)?.addEventListener("change", redo));
+};
 // custos da O.S. passam a incluir despesas e horas registradas na execução
 if (typeof osCosts === "function") { const _oc = osCosts; osCosts = function (o) { const c = _oc(o), L = atvsOf(o.id), dep = L.reduce((t, a) => t + despTotal(a), 0), h = L.reduce((t, a) => t + execMin(a), 0) / 60, mo = h * num(S.settings.custoHora); return { ...c, dep: r2(c.dep + dep), mo: r2(c.mo + mo), horas: r2(c.horas + h), total: r2(c.total + dep + mo) }; }; }
 
