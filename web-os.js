@@ -1798,7 +1798,7 @@ function limitDash(html) {
   const d = document.createElement("div"); d.append(R); return d.innerHTML;
 }
 
-const APP_VER = "1.5.3";
+const APP_VER = "1.6.0";
 /* ================= Fotos na O.S. e ditado por voz (1.5.2) ================= */
 const OS_MOMENTO = [["antes", "Antes do serviço"], ["durante", "Durante o serviço"], ["depois", "Depois do serviço"], ["geral", "Geral"]];
 const osFotos = o => { const atv = new Set(live(S.osAtv).filter(a => a.osId === o.id).map(a => "osatv:" + a.id));
@@ -1854,6 +1854,100 @@ function micDecorate(root) {
 }
 if (SpeechRec) { new MutationObserver(() => { if (micOn && !document.body.contains(micOn.ta)) micStop(); micDecorate(document); }).observe(document.body, { childList: true, subtree: true }); micDecorate(document); }
 
+/* ================= Faltas dos colaboradores e contas fixas (1.6.0) ================= */
+// ocorrências ficam no cadastro do colaborador (employees.ocorrencias); desconto = salário ÷ 30 por dia (meia falta = metade)
+const OC_TIPO = [["falta", "Falta (dia inteiro)"], ["meia", "Meia falta (meio dia)"], ["atestado", "Falta justificada / atestado"], ["obs", "Observação"]];
+const ocFator = o => o.tipo === "falta" ? 1 : o.tipo === "meia" ? 0.5 : 0;
+const ocValor = (e, o) => o.descontar && !o.canceladaEm ? r2(num(e.salary) / 30 * ocFator(o)) : 0;
+const ocDoMes = (e, ym) => (e.ocorrencias || []).filter(o => !o.canceladaEm && String(o.data || "").slice(0, 7) === ym);
+function ocResumo(e, ym) { const L = ocDoMes(e, ym), dias = L.reduce((t, o) => t + (o.tipo === "falta" || o.tipo === "meia" ? ocFator(o) : 0), 0), desc = r2(L.reduce((t, o) => t + ocValor(e, o), 0)); return { L, dias, desc, nDesc: L.filter(o => ocValor(e, o) > 0).reduce((t, o) => t + ocFator(o), 0) }; }
+const finEd = () => W.isAdmin() || W.level("financeiro") >= 2;
+const fmtDias = d => `${String(d).replace(".", ",")} dia${d === 1 ? "" : "s"}`;
+A.osxFaltas = d => {
+  const e = S.employees.find(x => x.id === d.id); if (!e) return;
+  const ym = todayISO().slice(0, 7), L = [...(e.ocorrencias || [])].sort((a, b) => String(b.data).localeCompare(String(a.data)) || String(b.em || "").localeCompare(String(a.em || "")));
+  const meses = [...new Set(L.map(o => String(o.data).slice(0, 7)))];
+  const linha = o => `<li class="osx-oc ${o.canceladaEm ? "cancel" : ""}"><div><b>${fmt(o.data)}</b> · ${esc(label(OC_TIPO, o.tipo))}${ocValor(e, o) ? ` · <span class="osx-warn">desconta ${brl(ocValor(e, o))}</span>` : o.tipo !== "obs" && !o.canceladaEm ? ` · <span class="muted">sem desconto</span>` : ""}${o.canceladaEm ? ` · <span class="muted">cancelada em ${fmt(o.canceladaEm.slice(0, 10))}</span>` : ""}</div>${o.obs ? `<div>${esc(o.obs)}</div>` : ""}<div class="muted" style="font-size:12px">Registrado por ${esc(o.porNome || o.por || "")}${finEd() && !o.canceladaEm ? ` · <a href="#" class="link-btn" data-a="osxFaltaCancel" data-id="${esc(e.id)}" data-k="${esc(o.id)}">cancelar</a>` : ""}</div></li>`;
+  modal({ title: `Faltas e observações — ${esc(e.name)}`, ok: finEd() ? "Registrar" : "Fechar",
+    body: `${finEd() ? `<div class="formgrid">${fIn("data", "Data", todayISO(), "date")}${fSel("tipo", "Tipo", OC_TIPO, "falta")}
+        <label class="f s2 osx-oc-desc"><span><input type="checkbox" name="descontar" checked> Descontar na folha <span class="muted" id="osxOcVal"></span></span></label>
+        <label class="f s2">Observação<textarea class="in" name="obs" rows="2" placeholder="Motivo, combinado, atestado…"></textarea></label></div>
+        <div class="muted" style="font-size:12.5px">Desconto de cada falta = salário ÷ 30 (${brl(num(e.salary) / 30)} por dia; meia falta, metade). Entra automaticamente na próxima folha lançada para a competência do mês da falta.</div>` : ""}
+      <h3 style="margin:14px 0 6px">Registros${(() => { const r = ocResumo(e, ym); return r.L.length ? ` <span class="muted" style="font-weight:400;font-size:13px">· este mês: ${fmtDias(r.dias)} de falta, desconto ${brl(r.desc)}</span>` : ""; })()}</h3>
+      ${L.length ? meses.map(m => { const r = ocResumo(e, m); return `<div class="osx-oc-m"><div class="muted">${MESES[+m.slice(5, 7) - 1]} de ${m.slice(0, 4)}${r.desc ? ` · desconto ${brl(r.desc)}` : ""}</div><ul class="osx-oc-l">${L.filter(o => String(o.data).slice(0, 7) === m).map(linha).join("")}</ul></div>`; }).join("") : `<div class="muted">Nenhum registro.</div>`}`,
+    onSubmit: f => {
+      if (!finEd()) return;
+      if (!f.data) { toast("Informe a data."); return false; }
+      if (f.tipo === "obs" && !String(f.obs || "").trim()) { toast("Escreva a observação."); return false; }
+      const o = { id: uid(), data: f.data, tipo: f.tipo, descontar: (f.tipo === "falta" || f.tipo === "meia") && !!f.descontar, obs: String(f.obs || "").trim(), por: me(), porNome: W.me?.name || me(), em: nowISO() };
+      if ((e.ocorrencias || []).some(x => !x.canceladaEm && x.data === o.data && (x.tipo === "falta" || x.tipo === "meia") && (o.tipo === "falta" || o.tipo === "meia"))) { toast("Já existe falta registrada neste dia para este colaborador."); return false; }
+      Store.put("employees", { ...clean(e), ocorrencias: [...(e.ocorrencias || []), o] });
+      toast(o.descontar ? `Falta registrada: ${brl(ocValor(e, o))} será descontado na folha de ${MESES[+o.data.slice(5, 7) - 1].toLowerCase()}.` : "Registro salvo.");
+      setTimeout(() => A.osxFaltas({ id: e.id }), 60);
+    } });
+  const form = document.getElementById("mform"); if (!form || !finEd()) return;
+  const upd = () => { const t = form.elements.tipo.value, cb = form.elements.descontar, ok = t === "falta" || t === "meia"; cb.disabled = !ok; if (!ok) cb.checked = false; else if (t !== form._lastT) cb.checked = true; form._lastT = t;
+    document.getElementById("osxOcVal").textContent = ok ? `(${brl(num(e.salary) / 30 * (t === "meia" ? 0.5 : 1))})` : ""; };
+  form._lastT = "falta"; form.elements.tipo.addEventListener("change", upd); upd();
+};
+A.osxFaltaCancel = (d, el, ev) => { ev?.preventDefault?.(); const e = S.employees.find(x => x.id === d.id); if (!e || !finEd()) return;
+  confirmBox("Cancelar este registro? Ele continua no histórico, marcado como cancelado, e deixa de descontar na folha.", () => {
+    Store.put("employees", { ...clean(e), ocorrencias: (e.ocorrencias || []).map(o => o.id === d.k ? { ...o, canceladaEm: nowISO(), canceladaPor: me() } : o) }); toast("Registro cancelado."); setTimeout(() => A.osxFaltas({ id: e.id }), 60); }, "Cancelar registro"); };
+// folha: o valor de cada colaborador já vem com o desconto das faltas da competência
+if (typeof payrollModal === "function") { const _pm = payrollModal; payrollModal = function (ids = []) {
+  _pm(ids); const form = document.getElementById("mform"); if (!form || (ids || []).length) return;
+  const hint = document.createElement("div"); hint.className = "osx-pr-hint muted"; form.querySelector(".pr-wrap")?.after(hint);
+  const apply = () => { const ym = form.elements.competence?.value || todayISO().slice(0, 7), out = [];
+    form.querySelectorAll(".pr-row").forEach(tr => { const nm = tr.querySelector(".pr-name").value.trim().toLowerCase(), e = S.employees.find(x => String(x.name || "").trim().toLowerCase() === nm); if (!e || tr.dataset.osxTouched) return;
+      const r = ocResumo(e, ym); tr.querySelector(".pr-amt").value = r2(Math.max(0, num(e.salary) - r.desc)) || ""; if (r.desc) out.push({ e, r }); });
+    hint.innerHTML = out.length ? `Descontos de faltas de ${MESES[+ym.slice(5, 7) - 1].toLowerCase()}/${ym.slice(0, 4)} já aplicados: ${out.map(({ e, r }) => `<b>${esc(e.name)}</b> −${brl(r.desc)} (${fmtDias(r.nDesc)})`).join("; ")}.` : "";
+    form._osxFaltas = out; if (typeof prTotal === "function") prTotal(); };
+  form.addEventListener("input", ev => { const tr = ev.target.closest?.(".pr-row"); if (tr && ev.target.classList.contains("pr-amt")) tr.dataset.osxTouched = "1"; });
+  form.elements.competence?.addEventListener("change", apply); apply();
+  form.addEventListener("submit", () => { const out = form._osxFaltas || []; if (!out.length) return; const n = form.elements.notes; const t = "Faltas descontadas: " + out.map(({ e, r }) => `${e.name} ${fmtDias(r.nDesc)} (${brl(r.desc)})`).join("; ") + ".";
+    if (n && !n.value.includes("Faltas descontadas:")) n.value = (n.value ? n.value + "\n" : "") + t; }, true);
+}; }
+
+// contas fixas: lançamento marcado como fixo se repete todo mês; valor igual (repete o valor) ou variável (fica pendente de informar o valor)
+if (typeof financeModal === "function") { const _fm = financeModal; financeModal = function (t = {}) {
+  _fm(t); const form = document.getElementById("mform"); if (!form || t.kind === "folha") return;
+  const notes = form.querySelector('textarea[name="notes"]')?.closest("label"); if (!notes) return;
+  notes.insertAdjacentHTML("beforebegin", `<div class="f s2 osx-fixa"><label class="osx-chk"><input type="checkbox" name="osxFixa" ${t.fixa ? "checked" : ""}> <b>Conta fixa</b>: repetir todo mês, no mesmo dia</label>
+    <div class="osx-fixa-op" ${t.fixa ? "" : "hidden"}><label class="osx-chk"><input type="radio" name="osxValorTipo" value="fixo" ${t.valorTipo !== "variavel" ? "checked" : ""}> Valor igual todo mês</label><label class="osx-chk"><input type="radio" name="osxValorTipo" value="variavel" ${t.valorTipo === "variavel" ? "checked" : ""}> Valor varia (o lançamento do mês fica pendente para você informar o valor)</label>
+    ${t.fixaSerie ? `<div class="muted" style="font-size:12px">Para encerrar a repetição, desmarque "Conta fixa" no lançamento mais recente.</div>` : ""}</div>${t.valorConfirmar ? `<div class="banner" style="margin:6px 0 0">Valor deste mês a confirmar: informe o valor real e salve.</div>` : ""}</div>`);
+  const cb = form.elements.osxFixa, op = form.querySelector(".osx-fixa-op"); cb.addEventListener("change", () => { op.hidden = !cb.checked; });
+  form.addEventListener("submit", () => { t.fixa = cb.checked; t.valorTipo = form.querySelector('input[name="osxValorTipo"]:checked')?.value || "fixo";
+    if (t.fixa && !t.fixaSerie) t.fixaSerie = "fs" + uid(); if (t.valorConfirmar) t.valorConfirmar = false; }, true);
+}; }
+function fixaGerar() {
+  if (!W.ready || !W.me || !finEd() || !Array.isArray(S.finance)) return; const hoje = todayISO(), alvo = addMonths(hoje.slice(0, 7), 1);
+  if (W._fixaFeito === hoje) return; W._fixaFeito = hoje;
+  const series = {}; live(S.finance).filter(x => x.fixaSerie).forEach(x => (series[x.fixaSerie] = series[x.fixaSerie] || []).push(x));
+  let n = 0;
+  Object.entries(series).forEach(([sid, L]) => {
+    const ult = L.filter(x => x.dueDate).sort((a, b) => a.dueDate.localeCompare(b.dueDate)).pop(); if (!ult || !ult.fixa) return;
+    const dia = +(L.find(x => !x.fixaGerada) || ult).dueDate.slice(8, 10);
+    for (let ym = addMonths(ult.dueDate.slice(0, 7), 1), i = 0; ym <= alvo && i < 24; ym = addMonths(ym, 1), i++) {
+      const id = `fx-${sid}-${ym}`; if ((S.finance || []).some(x => x.id === id)) continue;
+      const fim = new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(), due = `${ym}-${String(Math.min(dia, fim)).padStart(2, "0")}`;
+      const novo = { id, type: ult.type, description: ult.description, counterparty: ult.counterparty || "", category: ult.category, costCenter: ult.costCenter || "", amount: num(ult.amount), dueDate: due, paidAmount: 0, paidDate: "", method: ult.method || "", document: "", reference: ult.reference || "", notes: "", kind: ult.kind || "lancamento", competence: ym, status: "pendente",
+        fixa: true, fixaSerie: sid, valorTipo: ult.valorTipo || "fixo", fixaGerada: true, valorConfirmar: ult.valorTipo === "variavel", createdAt: nowISO() };
+      if (W.clientCheck("finance", null, novo)) return; Store.put("finance", novo); n++;
+    }
+  });
+  if (n) toast(`${n} conta(s) fixa(s) do próximo mês lançada(s) automaticamente.`);
+}
+function addMonths(ym, k) { const d = new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 1 + k, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; }
+// marcas visuais: conta fixa / valor a confirmar no financeiro; faltas na lista de colaboradores
+function finDecorate() {
+  if (UI.view !== "financeiro") return; const main = document.querySelector("main"); if (!main) return;
+  main.querySelectorAll("tr.fin-row:not([data-osxfx])").forEach(tr => { tr.dataset.osxfx = "1"; const ids = [...tr.querySelectorAll("[data-id]")].map(b => b.dataset.id); const x = ids.map(id => byId("finance", id)).find(Boolean); if (!x || !x.fixa) return;
+    const td = tr.children[1]; if (td) td.insertAdjacentHTML("beforeend", ` <span class="chip osx-fx">🔁 fixa${x.valorTipo === "variavel" ? " · varia" : ""}</span>${x.valorConfirmar && finStatus(x) !== "pago" ? ` <span class="chip osx-fx-conf">valor a confirmar</span>` : ""}`); });
+  const ym = todayISO().slice(0, 7);
+  main.querySelectorAll('[data-a="editEmployee"]:not([data-osxoc])').forEach(b => { b.dataset.osxoc = "1"; const e = S.employees.find(x => x.id === b.dataset.id); if (!e) return; const r = ocResumo(e, ym);
+    b.insertAdjacentHTML("beforebegin", `<button class="btn sm ${r.L.length ? "" : "ghost"}" data-a="osxFaltas" data-id="${esc(e.id)}" title="Faltas e observações">Faltas${r.dias ? ` <span class="cnt">${String(r.dias).replace(".", ",")}</span>` : ""}</button> `); });
+}
+
 // custos da O.S. passam a incluir despesas e horas registradas na execução
 if (typeof osCosts === "function") { const _oc = osCosts; osCosts = function (o) { const c = _oc(o), L = atvsOf(o.id), dep = L.reduce((t, a) => t + despTotal(a), 0), h = L.reduce((t, a) => t + execMin(a), 0) / 60, mo = h * num(S.settings.custoHora); return { ...c, dep: r2(c.dep + dep), mo: r2(c.mo + mo), horas: r2(c.horas + h), total: r2(c.total + dep + mo) }; }; }
 
@@ -1865,6 +1959,7 @@ render = function () {
     // os botões acrescentados pelo módulo são refeitos a cada desenho, para os contadores ficarem em dia
     if (nav) nav.querySelectorAll('[data-v="atividades"],[data-v="calendario"],[data-v="caixa"],[data-v="solicitacoes"],[data-v="categorias"],[data-v="cobranca"],[data-v="pedidos"],[data-v="almoxarifado"]').forEach(el => el.remove());
     if (nav) { const pb = nav.querySelector('[data-v="painel"] span'); if (pb && isColab()) pb.textContent = "Início"; }
+    setTimeout(() => { try { fixaGerar(); finDecorate(); } catch (e) { console.error(e); } }, 0);
     if (!document.getElementById("osxVer")) document.querySelector("#side")?.insertAdjacentHTML("beforeend", `<div id="osxVer" class="osx-ver">Versão do app: ${APP_VER}</div>`);
     if (nav && !nav.querySelector('[data-v="atividades"]')) {
       const open = live(S.osAtv).filter(a => (isMgr() || isOwner(a)) && a.situacao !== "finalizada" && (isMgr() ? true : SIT_OWNER_EDIT.includes(a.situacao || "afazer"))).length;
