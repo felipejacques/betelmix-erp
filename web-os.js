@@ -1798,7 +1798,7 @@ function limitDash(html) {
   const d = document.createElement("div"); d.append(R); return d.innerHTML;
 }
 
-const APP_VER = "1.6.0";
+const APP_VER = "1.6.1";
 /* ================= Fotos na O.S. e ditado por voz (1.5.2) ================= */
 const OS_MOMENTO = [["antes", "Antes do serviço"], ["durante", "Durante o serviço"], ["depois", "Depois do serviço"], ["geral", "Geral"]];
 const osFotos = o => { const atv = new Set(live(S.osAtv).filter(a => a.osId === o.id).map(a => "osatv:" + a.id));

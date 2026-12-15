@@ -615,7 +615,7 @@ function vUsers() {
   ${!navigator.onLine ? `<div class="banner">O Controle de Usuários precisa de internet: as permissões valem no servidor.</div>` : ""}
   ${W.usersErr ? `<div class="banner" role="alert" style="background:color-mix(in srgb,var(--danger) 14%,transparent)">${esc(W.usersErr)}</div>` : ""}
   <div class="row fin-filters"><input class="in" id="wuQ" placeholder="Buscar por nome ou e-mail" value="${esc(W.userQ || "")}" data-c="wuFilter" data-k="userQ"><select class="in" data-c="wuFilter" data-k="userF">${opts([["all", "Todos"], ["ativos", "Ativos"], ["inativos", "Desativados"]], f)}</select><span class="sp"></span><span class="muted">${list.length} usuário(s)</span></div>
-  ${W.usersLoading && W.users === null ? `<div class="banner" role="status">Carregando usuários…</div>` : list.length ? `<div class="tbwrap"><table class="tb wu-table"><thead><tr><th>Usuário</th><th>Perfil</th><th>Situação</th><th>Acesso</th><th>Último login</th><th></th></tr></thead><tbody>${list.map(u => `<tr class="${u.active ? "" : "wu-off"}"><td><b>${esc(u.name || "—")}</b><div class="muted">${esc(u.email)}</div></td><td><span class="wu-role ${u.role}">${u.role === "admin" ? "Administrador" : "Usuário"}</span></td><td>${u.active ? '<span class="wu-on">Ativo</span>' : '<span class="wu-offb">Desativado</span>'}</td><td class="wu-perm">${esc(permSummary(u))}</td><td>${u.lastLogin ? fmtDT(u.lastLogin) : "—"}</td><td class="wu-act"><button class="btn sm" data-a="wuEdit" data-v="${esc(u.email)}">Editar</button><button class="btn sm ${u.active ? "ghost" : ""}" data-a="wuToggle" data-v="${esc(u.email)}">${u.active ? "Desativar" : "Ativar"}</button></td></tr>`).join("")}</tbody></table></div>` : emptyBox(W.users ? "Nenhum usuário encontrado." : "Os usuários aparecem aqui quando houver conexão.")}
+  ${W.usersLoading && W.users === null ? `<div class="banner" role="status">Carregando usuários…</div>` : list.length ? `<div class="tbwrap"><table class="tb wu-table"><thead><tr><th>Usuário</th><th>Perfil</th><th>Situação</th><th>Acesso</th><th>Último login</th><th></th></tr></thead><tbody>${list.map(u => `<tr class="${u.active ? "" : "wu-off"}"><td><b>${esc(u.name || "—")}</b><div class="muted">${esc(u.email)}</div></td><td><span class="wu-role ${u.role}">${u.role === "admin" ? "Administrador" : "Usuário"}</span></td><td>${u.active ? '<span class="wu-on">Ativo</span>' : '<span class="wu-offb">Desativado</span>'}</td><td class="wu-perm">${esc(permSummary(u))}</td><td>${u.lastLogin ? fmtDT(u.lastLogin) : "—"}</td><td class="wu-act"><button class="btn sm" data-a="wuEdit" data-v="${esc(u.email)}">Editar</button><button class="btn sm ${u.active ? "ghost" : ""}" data-a="wuToggle" data-v="${esc(u.email)}">${u.active ? "Desativar" : "Ativar"}</button>${u.email !== W.me?.email ? `<button class="btn sm ghost wu-del" data-a="wuDelete" data-v="${esc(u.email)}">Excluir</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : emptyBox(W.users ? "Nenhum usuário encontrado." : "Os usuários aparecem aqui quando houver conexão.")}
   <section class="sec" style="margin-top:18px"><h2>Histórico de alterações e acessos</h2><div class="muted" style="font-size:12.5px;margin-bottom:8px">Registrado pelo servidor: quem fez, quando e o que mudou.</div>${W.audit.length ? `<div class="tbwrap"><table class="tb"><thead><tr><th>Data e hora</th><th>Quem</th><th>Ação</th><th>Alvo</th><th>Detalhes</th></tr></thead><tbody>${W.audit.slice(0, 200).map(x => `<tr><td>${fmtDT(x.at)}</td><td>${esc(x.who)}</td><td>${esc(x.action)}</td><td>${esc(x.target)}</td><td class="wu-det">${auditText(x)}</td></tr>`).join("")}</tbody></table></div>` : emptyBox("Sem registros ainda.")}</section>`;
 }
 function userModal(u) {
@@ -623,7 +623,7 @@ function userModal(u) {
   const radio = (m, v, l) => `<label class="wu-r"><input type="radio" name="m_${m}" value="${v}" ${((u.modules || {})[m] || "") === v ? "checked" : ""}><span>${l}</span></label>`;
   modal({ title: isNew ? "Novo usuário" : "Editar usuário", ok: isNew ? "Cadastrar" : "Salvar", body: `<div class="formgrid">
     <label class="f">Nome<input class="in" name="name" value="${esc(u.name || "")}" ${isNew ? "autofocus" : ""}></label>
-    <label class="f">E-mail da conta Google<input class="in" name="email" type="email" value="${esc(u.email)}" ${isNew ? "required" : "readonly"} autocomplete="off"></label>
+    <label class="f">E-mail da conta Google<input class="in" name="email" type="email" value="${esc(u.email)}" required autocomplete="off">${isNew ? "" : `<small class="muted wu-mailnote" hidden>Ao salvar, o e-mail é trocado: atividades, solicitações e pedidos da pessoa passam para o novo e-mail, e ela precisa entrar de novo com a nova conta Google.</small>`}</label>
     <label class="f">Perfil<select class="in" name="role" data-c="wuRole"><option value="user" ${u.role !== "admin" ? "selected" : ""}>Usuário (acesso conforme as permissões abaixo)</option><option value="admin" ${u.role === "admin" ? "selected" : ""}>Administrador (acesso total e Controle de Usuários)</option></select></label>
     <label class="f" style="flex-direction:row;align-items:center;gap:8px;margin-top:22px"><input type="checkbox" name="active" ${u.active ? "checked" : ""}> Usuário ativo</label></div>
     <div class="wu-perms ${u.role === "admin" ? "is-admin" : ""}" id="wuPerms">
@@ -639,9 +639,22 @@ function userModal(u) {
       Object.keys(MODULE_LABELS).forEach(m => { const v = form.querySelector(`input[name="m_${m}"]:checked`)?.value; if (v) user.modules[m] = v; });
       Object.keys(ACTION_LABELS).forEach(a => { if (form.querySelector(`input[name="a_${a}"]`)?.checked) user.actions[a] = true; });
       if (!user.email) { toast("Informe o e-mail."); return false; }
+      if (!isNew && user.email !== u.email) { changeEmailThenSave(u.email, user); return false; }
       saveUser(user, isNew ? "create" : "update");
       return false;
     } });
+  if (!isNew) { const inp = document.querySelector('#mform input[name="email"]'), n = document.querySelector("#mform .wu-mailnote"); inp?.addEventListener("input", () => { if (n) n.hidden = inp.value.trim().toLowerCase() === u.email; }); }
+}
+async function changeEmailThenSave(oldEmail, user) {
+  if (!navigator.onLine) return toast("Sem internet: o Controle de Usuários precisa de conexão.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email)) return toast("Informe um e-mail válido (conta Google).");
+  const btn = document.querySelector("#mform button[type=submit]"); if (btn) btn.disabled = true;
+  try {
+    const r = await api("changeUserEmail", { oldEmail, newEmail: user.email });
+    toast(`E-mail trocado para ${r.user.email}${r.registros ? ` (${r.registros} registro(s) atualizados)` : ""}.`);
+    if (btn) btn.disabled = false;
+    await saveUser({ ...user, email: r.user.email }, "update");
+  } catch (e) { toast(e.message); if (e.code === "SESSION") handleErr(e); if (btn) btn.disabled = false; }
 }
 async function saveUser(user, mode, closeAfter = true) {
   if (!navigator.onLine) return toast("Sem internet: o Controle de Usuários precisa de conexão.");
@@ -672,6 +685,10 @@ Object.assign(A, {
   wuNew: () => userModal(null),
   wuEdit: d => { const u = (W.users || []).find(x => x.email === d.v); if (u) userModal(u); },
   wuToggle: d => { const u = (W.users || []).find(x => x.email === d.v); if (!u) return; const on = !u.active; confirmBox(on ? `Ativar o acesso de <b>${esc(u.name || u.email)}</b>?` : `Desativar o acesso de <b>${esc(u.name || u.email)}</b>? As sessões abertas dele são encerradas no servidor imediatamente.`, () => saveUser({ ...u, active: on }, "update", false), on ? "Ativar" : "Desativar"); },
+  wuDelete: d => { const u = (W.users || []).find(x => x.email === d.v); if (!u) return;
+    confirmBox(`Excluir o usuário <b>${esc(u.name || u.email)}</b> (${esc(u.email)})?<br><br>Ele some do Controle de Usuários e perde o acesso na hora. O que ele registrou (O.S., atividades, lançamentos, histórico) continua no sistema. A exclusão fica registrada no histórico e não pode ser desfeita; para voltar, cadastre de novo. Se a ideia é só bloquear por um tempo, use <b>Desativar</b>.`, async () => {
+      if (!navigator.onLine) return toast("Sem internet: o Controle de Usuários precisa de conexão.");
+      try { await api("deleteUser", { email: u.email }); toast("Usuário excluído."); await loadUsers(); } catch (e) { toast(e.message); if (e.code === "SESSION") handleErr(e); } }, "Excluir"); },
   wuPreset: d => { document.querySelectorAll('#wuPerms input[type=radio]').forEach(r => { r.checked = r.value === d.v; }); },
   wipeAll: () => toast("Na versão web, \"Apagar todos os dados\" foi desativado para proteger os registros da empresa."),
   connectOneDrive: () => window.OneDriveSync.connect(), refreshOneDrive: () => Sync.schedule(0), disconnectOneDrive: () => toast("Na versão web os dados ficam no Google.")

@@ -385,3 +385,7 @@ html.osx-noscroll,html.osx-noscroll body{overflow:hidden;overscroll-behavior:non
 .osx-chk { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; }
 .osx-fx { font-size: 11px; }
 .osx-fx-conf { font-size: 11px; background: rgba(240, 170, 40, .2); color: #a06800; }
+
+/* 1.6.1 */
+.wu-del { color: var(--danger, #c33); }
+.wu-mailnote { display: block; margin-top: 4px; font-size: 12px; color: #a06800; }
