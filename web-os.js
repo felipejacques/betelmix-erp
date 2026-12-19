@@ -1798,7 +1798,7 @@ function limitDash(html) {
   const d = document.createElement("div"); d.append(R); return d.innerHTML;
 }
 
-const APP_VER = "1.6.2";
+const APP_VER = "1.6.3";
 /* ================= Fotos na O.S. e ditado por voz (1.5.2) ================= */
 const OS_MOMENTO = [["antes", "Antes do serviço"], ["durante", "Durante o serviço"], ["depois", "Depois do serviço"], ["geral", "Geral"]];
 const osFotos = o => { const atv = new Set(live(S.osAtv).filter(a => a.osId === o.id).map(a => "osatv:" + a.id));
@@ -1853,6 +1853,56 @@ function micDecorate(root) {
   });
 }
 if (SpeechRec) { new MutationObserver(() => { if (micOn && !document.body.contains(micOn.ta)) micStop(); micDecorate(document); }).observe(document.body, { childList: true, subtree: true }); micDecorate(document); }
+
+/* ================= Calculadora nos campos de número (1.6.3) ================= */
+// cada campo numérico ganha um botão 🧮: abre uma calculadora; "Usar resultado" coloca o valor no campo.
+// a conta é interpretada por um analisador próprio (sem eval): números com vírgula ou ponto, + − × ÷ % e parênteses.
+function calcNum(t) { if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); const v = Number(t); if (!isFinite(v)) throw 0; return v; }
+function calcEval(expr) {
+  const src = String(expr || "").replace(/\s+/g, "").replace(/[x×]/gi, "*").replace(/÷/g, "/").replace(/−/g, "-"); if (!src) return null;
+  const tk = src.match(/\d[\d.,]*|[-+*/%()]/g) || []; if (tk.join("") !== src) throw 0; let i = 0;
+  const prim = () => { const t = tk[i++]; if (t === "(") { const v = soma(); if (tk[i++] !== ")") throw 0; return v; } if (t === "-") return -prim(); if (t === "+") return prim(); if (t == null || !/^\d/.test(t)) throw 0; return calcNum(t); };
+  const pct = () => { let v = prim(); while (tk[i] === "%") { i++; v = v / 100; } return v; };
+  const mult = () => { let v = pct(); while (tk[i] === "*" || tk[i] === "/") { const o = tk[i++], w = pct(); if (o === "/" && w === 0) throw 0; v = o === "*" ? v * w : v / w; } return v; };
+  const soma = () => { let v = mult(); while (tk[i] === "+" || tk[i] === "-") { const o = tk[i++]; // 100 + 10% = 110 (porcentagem sobre o valor anterior)
+      const ini = i, w = mult(), ehPct = tk[i - 1] === "%" && !tk.slice(ini, i).some(t => "*/(".includes(t)); const d = ehPct ? v * w : w; v = o === "+" ? v + d : v - d; } return v; };
+  const v = soma(); if (i !== tk.length || !isFinite(v)) throw 0; return Math.round(v * 1e8) / 1e8;
+}
+const calcFmt = v => String(v).replace(".", ",");
+function calcDecimais(inp) { const st = inp.getAttribute("step"); if (st === "any") return 8; if (!st) return 0; const m = st.match(/\.(\d+)/); return m ? m[1].length : 0; }
+function calcClose() { document.getElementById("osxCalc")?.remove(); }
+function calcOpen(inp) {
+  calcClose(); const box = document.createElement("div"); box.id = "osxCalc"; box.className = "osx-calc-bg";
+  const ini = inp.value !== "" ? calcFmt(Number(inp.value)) : "";
+  const keys = ["C", "⌫", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "(", "0", ",", ")", "="];
+  box.innerHTML = `<div class="osx-calc" role="dialog" aria-label="Calculadora"><div class="osx-calc-h"><b>Calculadora</b><button type="button" class="btn sm ghost" data-k="x" aria-label="Fechar">✕</button></div>
+    <input class="in osx-calc-in" type="text" inputmode="decimal" autocomplete="off" value="${esc(ini)}" placeholder="Ex.: 120 × 3 + 15" aria-label="Conta">
+    <div class="osx-calc-res" aria-live="polite"></div>
+    <div class="osx-calc-keys">${keys.map(k => k ? `<button type="button" data-k="${k}" class="${"÷×−+=%()".includes(k) ? "op" : k === "C" || k === "⌫" ? "fn" : ""}">${k}</button>` : "<span></span>").join("")}</div>
+    <button type="button" class="btn primary osx-calc-use" data-k="usar">Usar resultado</button></div>`;
+  document.body.appendChild(box);
+  const ed = box.querySelector(".osx-calc-in"), res = box.querySelector(".osx-calc-res"), dec = calcDecimais(inp);
+  const calc = () => { try { const v = calcEval(ed.value); if (v == null) { res.textContent = ""; return null; } const r = Math.round(v * 10 ** dec) / 10 ** dec; res.textContent = "= " + (dec <= 2 && dec > 0 ? r.toLocaleString("pt-BR", { minimumFractionDigits: dec, maximumFractionDigits: dec }) : calcFmt(r)) + (r !== v ? "  (arredondado)" : ""); res.classList.remove("err"); return r; } catch (_) { res.textContent = "conta incompleta"; res.classList.add("err"); return undefined; } };
+  const usar = () => { const r = calc(); if (r == null) return; const min = inp.getAttribute("min"); if (min !== null && min !== "" && r < Number(min)) return toast(`O resultado não pode ser menor que ${calcFmt(Number(min))}.`);
+    inp.value = String(r); inp.dispatchEvent(new Event("input", { bubbles: true })); inp.dispatchEvent(new Event("change", { bubbles: true })); calcClose(); inp.focus(); };
+  box.addEventListener("click", e => { if (e.target === box) return calcClose(); const k = e.target.closest("[data-k]")?.dataset.k; if (!k) return; e.preventDefault();
+    if (k === "x") return calcClose(); if (k === "usar") return usar();
+    if (k === "C") ed.value = ""; else if (k === "⌫") ed.value = ed.value.slice(0, -1); else if (k === "=") { const r = calc(); if (r != null) ed.value = calcFmt(r); } else ed.value += k;
+    calc(); if (matchMedia("(pointer:fine)").matches) ed.focus(); });
+  ed.addEventListener("input", calc);
+  ed.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); const r = calc(); if (r == null) return; if (ed.value === calcFmt(r)) usar(); else ed.value = calcFmt(r); calc(); } if (e.key === "Escape") { e.stopPropagation(); calcClose(); } });
+  calc(); if (matchMedia("(pointer:fine)").matches) { ed.focus(); ed.select(); }
+}
+function calcDecorate(root) {
+  (root || document).querySelectorAll('input[type=number]:not([data-calc])').forEach(inp => {
+    inp.dataset.calc = "1"; if (inp.disabled || inp.readOnly || inp.type === "hidden" || inp.closest("#osxCalc")) return;
+    const b = document.createElement("button"); b.type = "button"; b.className = "osx-calcbtn"; b.textContent = "🧮"; b.title = "Calculadora"; b.setAttribute("aria-label", "Abrir calculadora"); b.tabIndex = -1;
+    b.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); calcOpen(inp); });
+    const w = document.createElement("span"); w.className = "osx-calcwrap"; inp.parentNode.insertBefore(w, inp); w.appendChild(inp); w.appendChild(b);
+  });
+}
+new MutationObserver(() => calcDecorate(document)).observe(document.body, { childList: true, subtree: true }); calcDecorate(document);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && document.getElementById("osxCalc")) { e.stopImmediatePropagation(); calcClose(); } }, true);
 
 /* ================= Faltas dos colaboradores e contas fixas (1.6.0) ================= */
 // ocorrências ficam no cadastro do colaborador (employees.ocorrencias); desconto = salário ÷ 30 por dia (meia falta = metade)
