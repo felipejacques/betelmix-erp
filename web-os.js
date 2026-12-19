@@ -1798,7 +1798,7 @@ function limitDash(html) {
   const d = document.createElement("div"); d.append(R); return d.innerHTML;
 }
 
-const APP_VER = "1.6.1";
+const APP_VER = "1.6.2";
 /* ================= Fotos na O.S. e ditado por voz (1.5.2) ================= */
 const OS_MOMENTO = [["antes", "Antes do serviço"], ["durante", "Durante o serviço"], ["depois", "Depois do serviço"], ["geral", "Geral"]];
 const osFotos = o => { const atv = new Set(live(S.osAtv).filter(a => a.osId === o.id).map(a => "osatv:" + a.id));
@@ -1912,12 +1912,22 @@ if (typeof payrollModal === "function") { const _pm = payrollModal; payrollModal
 if (typeof financeModal === "function") { const _fm = financeModal; financeModal = function (t = {}) {
   _fm(t); const form = document.getElementById("mform"); if (!form || t.kind === "folha") return;
   const notes = form.querySelector('textarea[name="notes"]')?.closest("label"); if (!notes) return;
-  notes.insertAdjacentHTML("beforebegin", `<div class="f s2 osx-fixa"><label class="osx-chk"><input type="checkbox" name="osxFixa" ${t.fixa ? "checked" : ""}> <b>Conta fixa</b>: repetir todo mês, no mesmo dia</label>
-    <div class="osx-fixa-op" ${t.fixa ? "" : "hidden"}><label class="osx-chk"><input type="radio" name="osxValorTipo" value="fixo" ${t.valorTipo !== "variavel" ? "checked" : ""}> Valor igual todo mês</label><label class="osx-chk"><input type="radio" name="osxValorTipo" value="variavel" ${t.valorTipo === "variavel" ? "checked" : ""}> Valor varia (o lançamento do mês fica pendente para você informar o valor)</label>
+  notes.insertAdjacentHTML("beforebegin", `<div class="f s2 osx-fixa"><label class="osx-chk"><input type="checkbox" name="osxFixa" ${t.fixa ? "checked" : ""}><span><b>Conta fixa</b>: repetir todo mês, no mesmo dia</span></label>
+    <div class="osx-fixa-op" ${t.fixa ? "" : "hidden"}><label class="osx-fixa-ate">Repetir até (mês/ano)<input class="in" type="month" name="osxFixaAte" value="${esc(t.fixaAte || "")}"><small class="muted">Deixe em branco para repetir sem data final.</small></label>
+    <label class="osx-chk"><input type="radio" name="osxValorTipo" value="fixo" ${t.valorTipo !== "variavel" ? "checked" : ""}><span>Valor igual todo mês</span></label><label class="osx-chk"><input type="radio" name="osxValorTipo" value="variavel" ${t.valorTipo === "variavel" ? "checked" : ""}><span>Valor varia (o lançamento do mês fica pendente para você informar o valor)</span></label>
     ${t.fixaSerie ? `<div class="muted" style="font-size:12px">Para encerrar a repetição, desmarque "Conta fixa" no lançamento mais recente.</div>` : ""}</div>${t.valorConfirmar ? `<div class="banner" style="margin:6px 0 0">Valor deste mês a confirmar: informe o valor real e salve.</div>` : ""}</div>`);
   const cb = form.elements.osxFixa, op = form.querySelector(".osx-fixa-op"); cb.addEventListener("change", () => { op.hidden = !cb.checked; });
-  form.addEventListener("submit", () => { t.fixa = cb.checked; t.valorTipo = form.querySelector('input[name="osxValorTipo"]:checked')?.value || "fixo";
-    if (t.fixa && !t.fixaSerie) t.fixaSerie = "fs" + uid(); if (t.valorConfirmar) t.valorConfirmar = false; }, true);
+  form.addEventListener("submit", ev => { const ate = form.elements.osxFixaAte.value || "", due = (form.elements.dueDate?.value || "").slice(0, 7);
+    if (cb.checked && ate && due && ate < due) { ev.preventDefault(); ev.stopImmediatePropagation(); toast("\"Repetir até\" não pode ser antes do mês do vencimento."); form.elements.osxFixaAte.focus(); return; }
+    if (cb.checked && !due) { ev.preventDefault(); ev.stopImmediatePropagation(); toast("Conta fixa precisa de vencimento: é o dia em que ela se repete."); form.elements.dueDate?.focus(); return; }
+    t.fixa = cb.checked; t.fixaAte = t.fixa ? ate : ""; t.valorTipo = form.querySelector('input[name="osxValorTipo"]:checked')?.value || "fixo";
+    if (t.fixa && !t.fixaSerie) t.fixaSerie = "fs" + uid(); if (t.valorConfirmar) t.valorConfirmar = false;
+    const sid = t.fixaSerie, base = due;
+    if (sid) setTimeout(() => { // a data final e o "fixa" valem para os lançamentos seguintes da mesma série; depois gera o próximo mês na hora
+      live(S.finance).filter(x => x.fixaSerie === sid && x.id !== t.id && (x.dueDate || "").slice(0, 7) > base && ((x.fixaAte || "") !== (t.fixaAte || "") || !!x.fixa !== !!t.fixa || (x.valorTipo || "fixo") !== t.valorTipo))
+        .forEach(x => Store.put("finance", { ...x, fixa: t.fixa, fixaAte: t.fixaAte, valorTipo: t.valorTipo, updatedAt: nowISO() }));
+      W._fixaFeito = null; fixaGerar(); }, 300);
+  }, true);
 }; }
 function fixaGerar() {
   if (!W.ready || !W.me || !finEd() || !Array.isArray(S.finance)) return; const hoje = todayISO(), alvo = addMonths(hoje.slice(0, 7), 1);
@@ -1926,23 +1936,24 @@ function fixaGerar() {
   let n = 0;
   Object.entries(series).forEach(([sid, L]) => {
     const ult = L.filter(x => x.dueDate).sort((a, b) => a.dueDate.localeCompare(b.dueDate)).pop(); if (!ult || !ult.fixa) return;
+    const lim = ult.fixaAte && ult.fixaAte < alvo ? ult.fixaAte : alvo;
     const dia = +(L.find(x => !x.fixaGerada) || ult).dueDate.slice(8, 10);
-    for (let ym = addMonths(ult.dueDate.slice(0, 7), 1), i = 0; ym <= alvo && i < 24; ym = addMonths(ym, 1), i++) {
+    for (let ym = addMonths(ult.dueDate.slice(0, 7), 1), i = 0; ym <= lim && i < 24; ym = addMonths(ym, 1), i++) {
       const id = `fx-${sid}-${ym}`; if ((S.finance || []).some(x => x.id === id)) continue;
       const fim = new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(), due = `${ym}-${String(Math.min(dia, fim)).padStart(2, "0")}`;
       const novo = { id, type: ult.type, description: ult.description, counterparty: ult.counterparty || "", category: ult.category, costCenter: ult.costCenter || "", amount: num(ult.amount), dueDate: due, paidAmount: 0, paidDate: "", method: ult.method || "", document: "", reference: ult.reference || "", notes: "", kind: ult.kind || "lancamento", competence: ym, status: "pendente",
-        fixa: true, fixaSerie: sid, valorTipo: ult.valorTipo || "fixo", fixaGerada: true, valorConfirmar: ult.valorTipo === "variavel", createdAt: nowISO() };
+        fixa: true, fixaSerie: sid, fixaAte: ult.fixaAte || "", valorTipo: ult.valorTipo || "fixo", fixaGerada: true, valorConfirmar: ult.valorTipo === "variavel", createdAt: nowISO() };
       if (W.clientCheck("finance", null, novo)) return; Store.put("finance", novo); n++;
     }
   });
-  if (n) toast(`${n} conta(s) fixa(s) do próximo mês lançada(s) automaticamente.`);
+  if (n) toast(`${n} conta(s) fixa(s) lançada(s) automaticamente.`);
 }
 function addMonths(ym, k) { const d = new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 1 + k, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; }
 // marcas visuais: conta fixa / valor a confirmar no financeiro; faltas na lista de colaboradores
 function finDecorate() {
   if (UI.view !== "financeiro") return; const main = document.querySelector("main"); if (!main) return;
   main.querySelectorAll("tr.fin-row:not([data-osxfx])").forEach(tr => { tr.dataset.osxfx = "1"; const ids = [...tr.querySelectorAll("[data-id]")].map(b => b.dataset.id); const x = ids.map(id => byId("finance", id)).find(Boolean); if (!x || !x.fixa) return;
-    const td = tr.children[1]; if (td) td.insertAdjacentHTML("beforeend", ` <span class="chip osx-fx">🔁 fixa${x.valorTipo === "variavel" ? " · varia" : ""}</span>${x.valorConfirmar && finStatus(x) !== "pago" ? ` <span class="chip osx-fx-conf">valor a confirmar</span>` : ""}`); });
+    const td = tr.children[1]; if (td) td.insertAdjacentHTML("beforeend", ` <span class="chip osx-fx">🔁 fixa${x.valorTipo === "variavel" ? " · varia" : ""}${x.fixaAte ? " · até " + x.fixaAte.slice(5) + "/" + x.fixaAte.slice(0, 4) : ""}</span>${x.valorConfirmar && finStatus(x) !== "pago" ? ` <span class="chip osx-fx-conf">valor a confirmar</span>` : ""}`); });
   const ym = todayISO().slice(0, 7);
   main.querySelectorAll('[data-a="editEmployee"]:not([data-osxoc])').forEach(b => { b.dataset.osxoc = "1"; const e = S.employees.find(x => x.id === b.dataset.id); if (!e) return; const r = ocResumo(e, ym);
     b.insertAdjacentHTML("beforebegin", `<button class="btn sm ${r.L.length ? "" : "ghost"}" data-a="osxFaltas" data-id="${esc(e.id)}" title="Faltas e observações">Faltas${r.dias ? ` <span class="cnt">${String(r.dias).replace(".", ",")}</span>` : ""}</button> `); });
