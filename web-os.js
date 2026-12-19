@@ -1499,22 +1499,56 @@ function areaTabs(cur) {
 }
 function vCalendario() {
   const hoje = todayISO(), ym = UI.calM || hoje.slice(0, 7), [Y, M] = ym.split("-").map(Number), first = new Date(Y, M - 1, 1), dias = new Date(Y, M, 0).getDate();
-  const L = myAtvs(), porDia = {}; L.forEach(a => { const d = atvProg(a); if (d) (porDia[d] = porDia[d] || []).push(a); });
+  const F = calF(), L = F.atv ? myAtvs() : [], porDia = {}; L.forEach(a => { const d = atvProg(a); if (d) (porDia[d] = porDia[d] || []).push(a); });
+  const fin = calFin(F), finDia = {}; fin.forEach(x => { const d = calFinDia(x); if (d) (finDia[d] = finDia[d] || []).push(x); });
   const sel = UI.calD && UI.calD.startsWith(ym) ? UI.calD : (hoje.startsWith(ym) ? hoje : ym + "-01");
-  const semData = L.filter(a => !atvProg(a) && a.situacao !== "finalizada").length;
+  const semData = F.atv ? L.filter(a => !atvProg(a) && a.situacao !== "finalizada").length : 0;
   const cells = []; for (let i = 0; i < first.getDay(); i++) cells.push(`<div class="osx-cal-c osx-cal-x"></div>`);
-  for (let d = 1; d <= dias; d++) { const iso = `${ym}-${String(d).padStart(2, "0")}`, A2 = porDia[iso] || [], late = A2.some(a => a.situacao !== "finalizada" && a.prazo && a.prazo < hoje);
-    cells.push(`<button type="button" class="osx-cal-c ${iso === hoje ? "hoje" : ""} ${iso === sel ? "sel" : ""} ${A2.length ? "tem" : ""}" data-a="osxCalDay" data-k="${iso}" aria-label="${d} de ${MESES[M - 1]}: ${A2.length} atividade(s)"><span class="n">${d}</span>${A2.length ? `<span class="osx-cal-dots">${A2.slice(0, 3).map(a => `<i class="osx-cal-d ${a.situacao === "finalizada" ? "fin" : late ? "late" : ""}"></i>`).join("")}${A2.length > 3 ? `<small>+${A2.length - 3}</small>` : ""}</span><span class="osx-cal-t">${A2.slice(0, 2).map(a => esc(osOf(a)?.numero || "") + " " + esc(a.titulo || "")).join("<br>")}</span>` : ""}</button>`); }
+  for (let d = 1; d <= dias; d++) { const iso = `${ym}-${String(d).padStart(2, "0")}`, A2 = porDia[iso] || [], late = A2.some(a => a.situacao !== "finalizada" && a.prazo && a.prazo < hoje), C2 = finDia[iso] || [];
+    cells.push(`<button type="button" class="osx-cal-c ${iso === hoje ? "hoje" : ""} ${iso === sel ? "sel" : ""} ${A2.length || C2.length ? "tem" : ""}" data-a="osxCalDay" data-k="${iso}" aria-label="${d} de ${MESES[M - 1]}: ${A2.length} atividade(s), ${C2.length} conta(s)"><span class="n">${d}</span>${A2.length ? `<span class="osx-cal-dots">${A2.slice(0, 3).map(a => `<i class="osx-cal-d ${a.situacao === "finalizada" ? "fin" : late ? "late" : ""}"></i>`).join("")}${A2.length > 3 ? `<small>+${A2.length - 3}</small>` : ""}</span><span class="osx-cal-t">${A2.slice(0, 2).map(a => esc(osOf(a)?.numero || "") + " " + esc(a.titulo || "")).join("<br>")}</span>` : ""}${C2.length ? calFinCell(C2) : ""}</button>`); }
+  const contasDia = (finDia[sel] || []).sort((a, b) => calFinOrd(a) - calFinOrd(b) || num(b.amount) - num(a.amount));
   const doDia = (porDia[sel] || []).sort((a, b) => String(osOf(a)?.numero).localeCompare(String(osOf(b)?.numero)));
   const card = a => { const o = osOf(a); return `<button type="button" class="osx-card" data-a="osxOpen" data-id="${esc(a.id)}"><div class="osx-card-top"><b>${esc(o?.numero || "O.S.")}</b><span class="osx-mod osx-m-${esc(o?.modalidade || "campo")}">${esc(modalLabel(o))}</span>${sitPill(a.situacao)}</div><div class="osx-card-t">${esc(a.titulo || "Atividade")}</div><div class="osx-card-m"><span>${esc(clientName(o))}</span>${a.programada ? "" : `<span class="muted">data da O.S.</span>`}${a.prazo ? `<span>Prazo ${fmt(a.prazo)}</span>` : ""}</div></button>`; };
   const prev = new Date(Y, M - 2, 1), next = new Date(Y, M, 1), ymOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-  return `<div class="ph"><div><h1>Meu calendário</h1><div class="sub">Suas atividades na data programada. Toque em um dia para ver o que está previsto.</div></div></div>${areaTabs("calendario")}
+  return `<div class="ph"><div><h1>Meu calendário</h1><div class="sub">${calFinVer() ? "Suas atividades e as contas a pagar e a receber (no vencimento; as pagas, na data do pagamento)." : "Suas atividades na data programada."} Toque em um dia para ver o que está previsto.</div></div></div>${areaTabs("calendario")}
    <div class="osx-cal-nav"><button type="button" class="btn sm" data-a="osxCalM" data-k="${ymOf(prev)}" aria-label="Mês anterior">‹</button><b>${MESES[M - 1].charAt(0).toUpperCase() + MESES[M - 1].slice(1)} de ${Y}</b><button type="button" class="btn sm" data-a="osxCalM" data-k="${ymOf(next)}" aria-label="Próximo mês">›</button><span class="sp"></span>${ym !== hoje.slice(0, 7) ? `<button type="button" class="btn sm ghost" data-a="osxCalM" data-k="${hoje.slice(0, 7)}">Hoje</button>` : ""}</div>
+   ${calFinVer() ? calFiltros(F) + calResumo(fin, ym) : ""}
    <div class="osx-cal-wrap"><div class="osx-cal">${DOW.map(d => `<div class="osx-cal-h">${d}</div>`).join("")}${cells.join("")}</div>
-   <div class="osx-cal-day"><h3>${fmt(sel)}${sel === hoje ? " · hoje" : ""}</h3>${doDia.length ? `<div class="osx-list">${doDia.map(card).join("")}</div>` : `<div class="muted">Nenhuma atividade sua programada para este dia.</div>`}
+   <div class="osx-cal-day"><h3>${fmt(sel)}${sel === hoje ? " · hoje" : ""}</h3>${contasDia.length ? `<div class="osx-calfin-list">${contasDia.map(calFinCard).join("")}</div>` : ""}${F.atv ? (doDia.length ? `<div class="osx-list">${doDia.map(card).join("")}</div>` : `<div class="muted">Nenhuma atividade sua programada para este dia.</div>`) : contasDia.length ? "" : `<div class="muted">Nenhuma conta neste dia.</div>`}
    ${semData ? `<div class="muted" style="margin-top:10px">${semData} atividade(s) em aberto sem data programada: veja em <button type="button" class="link-btn" data-a="nav" data-v="atividades">${isMgr() ? "Quadro geral" : "Minhas atividades"}</button>.</div>` : ""}</div></div>`;
 }
 A.osxCalM = d => { UI.calM = d.k; UI.calD = ""; render(); };
+// ---- contas no calendário (1.6.4): só para quem vê o Financeiro. Em aberto ficam no vencimento; pagas, na data do pagamento.
+const calFinVer = () => W.isAdmin() || W.level("financeiro") >= 1;
+function calF() { const f = UI.calF || (UI.calF = { atv: true, pagar: true, receber: true, pagas: true }); if (!calFinVer()) return { atv: true }; return f; }
+function calFin(F) { if (!calFinVer() || !(F.pagar || F.receber)) return [];
+  return live(S.finance || []).filter(x => (x.type === "saida" ? F.pagar : x.type === "entrada" ? F.receber : false) && finStatus(x) !== "cancelado" && (F.pagas || finStatus(x) !== "pago")); }
+const calFinDia = x => finStatus(x) === "pago" ? (x.paidDate || x.dueDate || "") : (x.dueDate || "");
+const calFinSt = x => typeof finDueStatus === "function" ? finDueStatus(x) : finStatus(x);
+const calFinOrd = x => ({ vencido: 0, hoje: 1, proximo: 2, emdia: 3, "sem-data": 4, pago: 5 })[calFinSt(x)] ?? 3;
+function calFinCell(C2) { const pag = C2.filter(x => x.type === "saida"), rec = C2.filter(x => x.type === "entrada"), soma = L => L.reduce((a, x) => a + num(x.amount), 0);
+  return `<span class="osx-cal-dots">${C2.slice(0, 4).map(x => `<i class="osx-cal-f ${calFinSt(x)}" title="${esc(typeof finStatusText === "function" ? finStatusText(x) : "")}"></i>`).join("")}${C2.length > 4 ? `<small>+${C2.length - 4}</small>` : ""}</span><span class="osx-cal-m">${pag.length ? `<span class="pg">−${brl(soma(pag))}</span>` : ""}${rec.length ? `<span class="rc">+${brl(soma(rec))}</span>` : ""}</span>`; }
+function calFinCard(x) { const st = calFinSt(x), pago = st === "pago", parc = finStatus(x) === "parcial";
+  return `<div class="osx-calfin ${x.type === "entrada" ? "rc" : "pg"}"><div class="osx-calfin-top"><span class="fin-badge ${st}">${esc(typeof finStatusText === "function" ? finStatusText(x) : st)}${parc ? " · parcial" : ""}</span><span class="osx-calfin-tp">${x.type === "entrada" ? "A receber" : "A pagar"}</span>${x.fixa ? `<span class="chip osx-fx">🔁 fixa</span>` : ""}</div>
+    <div class="osx-calfin-d"><b>${esc(x.description || "Lançamento")}</b><span class="osx-calfin-v">${x.type === "entrada" ? "+" : "−"}${brl(num(x.amount))}</span></div>
+    <div class="osx-calfin-m">${x.counterparty ? `<span>${esc(x.counterparty)}</span>` : ""}${x.category ? `<span>${esc(x.category)}</span>` : ""}<span>Venc. ${x.dueDate ? fmt(x.dueDate) : "—"}</span>${pago ? `<span>${x.type === "entrada" ? "Recebido" : "Pago"} em ${x.paidDate ? fmt(x.paidDate) : "—"}</span>` : parc ? `<span>Baixado ${brl(num(x.paidAmount))} de ${brl(num(x.amount))}</span>` : ""}${x.valorConfirmar && !pago ? `<span class="chip osx-fx-conf">valor a confirmar</span>` : ""}</div>
+    <div class="osx-calfin-a"><button type="button" class="btn sm ghost" data-a="osxCalFinOpen" data-id="${esc(x.id)}">${finEd() ? "Abrir / editar" : "Ver"}</button>${finEd() && !pago ? `<button type="button" class="btn sm" data-a="osxCalFinPay" data-id="${esc(x.id)}">${x.type === "entrada" ? "Dar baixa (recebido)" : "Dar baixa (pago)"}</button>` : ""}</div></div>`; }
+function calFiltros(F) { const b = (k, l) => `<button type="button" class="osx-calf-b ${F[k] ? "on" : ""}" data-a="osxCalF" data-k="${k}" aria-pressed="${F[k] ? "true" : "false"}">${l}</button>`;
+  return `<div class="osx-calf">${b("atv", "Atividades")}${b("pagar", "Contas a pagar")}${b("receber", "Contas a receber")}${b("pagas", "Mostrar pagas")}<span class="osx-calf-leg"><i class="osx-cal-f vencido"></i>vencida <i class="osx-cal-f hoje"></i>vence hoje/logo <i class="osx-cal-f emdia"></i>em dia <i class="osx-cal-f pago"></i>paga</span></div>`; }
+function calResumo(fin, ym) { const doMes = fin.filter(x => calFinDia(x).startsWith(ym)), hoje = todayISO();
+  const s = (L, f) => L.reduce((a, x) => a + f(x), 0), aberto = x => Math.max(0, num(x.amount) - num(x.paidAmount));
+  const pagar = doMes.filter(x => x.type === "saida" && finStatus(x) !== "pago"), pago = doMes.filter(x => x.type === "saida" && finStatus(x) === "pago");
+  const receber = doMes.filter(x => x.type === "entrada" && finStatus(x) !== "pago"), recebido = doMes.filter(x => x.type === "entrada" && finStatus(x) === "pago");
+  const venc = fin.filter(x => finStatus(x) !== "pago" && x.dueDate && x.dueDate < hoje);
+  const k = (l, v, n, cls = "") => `<div class="osx-calr-k ${cls}"><span>${l}</span><b>${brl(v)}</b><small>${n} conta(s)</small></div>`;
+  return `<div class="osx-calr">${k("A pagar no mês", s(pagar, aberto), pagar.length)}${k("Pago no mês", s(pago, x => num(x.paidAmount) || num(x.amount)), pago.length, "ok")}${k("A receber no mês", s(receber, aberto), receber.length)}${k("Recebido no mês", s(recebido, x => num(x.paidAmount) || num(x.amount)), recebido.length, "ok")}${venc.length ? k("Vencidas (todas)", s(venc, aberto), venc.length, "late") : ""}</div>`; }
+A.osxCalF = d => { const F = calF(); F[d.k] = !F[d.k]; render(); };
+A.osxCalFinOpen = d => { const t = byId("finance", d.id); if (!t) return; if (finEd() && typeof financeModal === "function") financeModal(t); else { UI.financeTab = "lancamentos"; setView("financeiro"); } };
+A.osxCalFinPay = d => { const x = byId("finance", d.id); if (!x || !finEd()) return; const falta = Math.max(0, num(x.amount) - num(x.paidAmount)); if (!falta) return toast("Este lançamento já está quitado.");
+  if (x.valorConfirmar) return toast("Valor a confirmar: abra o lançamento, informe o valor real e salve antes de dar baixa.");
+  confirmBox(`Dar baixa em <b>${esc(x.description || "lançamento")}</b>: ${x.type === "entrada" ? "recebido" : "pago"} ${brl(num(x.amount))} hoje (${fmt(todayISO())})?<br><small>Para outra data, valor parcial ou comprovante, use "Abrir / editar".</small>`, () => {
+    const n = { ...x, paidAmount: num(x.amount), paidDate: todayISO(), updatedAt: nowISO() }; const msg = W.clientCheck ? W.clientCheck("finance", x, n) : ""; if (msg) return toast(msg);
+    Store.put("finance", n); toast("Baixa registrada."); render(); }, "Dar baixa"); };
 A.osxCalDay = d => { UI.calD = d.k; render(); if (!wide()) setTimeout(() => document.querySelector(".osx-cal-day")?.scrollIntoView({ behavior: "smooth", block: "start" }), 30); };
 C.osxAtvProg = el => { putAtv(el.dataset.id, n => { n[el.dataset.k] = el.value; }); };
 
@@ -1798,7 +1832,7 @@ function limitDash(html) {
   const d = document.createElement("div"); d.append(R); return d.innerHTML;
 }
 
-const APP_VER = "1.6.3";
+const APP_VER = "1.6.4";
 /* ================= Fotos na O.S. e ditado por voz (1.5.2) ================= */
 const OS_MOMENTO = [["antes", "Antes do serviço"], ["durante", "Durante o serviço"], ["depois", "Depois do serviço"], ["geral", "Geral"]];
 const osFotos = o => { const atv = new Set(live(S.osAtv).filter(a => a.osId === o.id).map(a => "osatv:" + a.id));
@@ -1872,16 +1906,16 @@ const calcFmt = v => String(v).replace(".", ",");
 function calcDecimais(inp) { const st = inp.getAttribute("step"); if (st === "any") return 8; if (!st) return 0; const m = st.match(/\.(\d+)/); return m ? m[1].length : 0; }
 function calcClose() { document.getElementById("osxCalc")?.remove(); }
 function calcOpen(inp) {
-  calcClose(); const box = document.createElement("div"); box.id = "osxCalc"; box.className = "osx-calc-bg";
+  calcClose(); const box = document.createElement("div"); box.id = "osxCalc"; box.className = "osx-cx-bg";
   const ini = inp.value !== "" ? calcFmt(Number(inp.value)) : "";
   const keys = ["C", "⌫", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "(", "0", ",", ")", "="];
-  box.innerHTML = `<div class="osx-calc" role="dialog" aria-label="Calculadora"><div class="osx-calc-h"><b>Calculadora</b><button type="button" class="btn sm ghost" data-k="x" aria-label="Fechar">✕</button></div>
-    <input class="in osx-calc-in" type="text" inputmode="decimal" autocomplete="off" value="${esc(ini)}" placeholder="Ex.: 120 × 3 + 15" aria-label="Conta">
-    <div class="osx-calc-res" aria-live="polite"></div>
-    <div class="osx-calc-keys">${keys.map(k => k ? `<button type="button" data-k="${k}" class="${"÷×−+=%()".includes(k) ? "op" : k === "C" || k === "⌫" ? "fn" : ""}">${k}</button>` : "<span></span>").join("")}</div>
-    <button type="button" class="btn primary osx-calc-use" data-k="usar">Usar resultado</button></div>`;
+  box.innerHTML = `<div class="osx-cx" role="dialog" aria-label="Calculadora"><div class="osx-cx-h"><b>Calculadora</b><button type="button" class="btn sm ghost" data-k="x" aria-label="Fechar">✕</button></div>
+    <input class="in osx-cx-in" type="text" inputmode="decimal" autocomplete="off" value="${esc(ini)}" placeholder="Ex.: 120 × 3 + 15" aria-label="Conta">
+    <div class="osx-cx-res" aria-live="polite"></div>
+    <div class="osx-cx-keys">${keys.map(k => k ? `<button type="button" data-k="${k}" class="${"÷×−+=%()".includes(k) ? "op" : k === "C" || k === "⌫" ? "fn" : ""}">${k}</button>` : "<span></span>").join("")}</div>
+    <button type="button" class="btn primary osx-cx-use" data-k="usar">Usar resultado</button></div>`;
   document.body.appendChild(box);
-  const ed = box.querySelector(".osx-calc-in"), res = box.querySelector(".osx-calc-res"), dec = calcDecimais(inp);
+  const ed = box.querySelector(".osx-cx-in"), res = box.querySelector(".osx-cx-res"), dec = calcDecimais(inp);
   const calc = () => { try { const v = calcEval(ed.value); if (v == null) { res.textContent = ""; return null; } const r = Math.round(v * 10 ** dec) / 10 ** dec; res.textContent = "= " + (dec <= 2 && dec > 0 ? r.toLocaleString("pt-BR", { minimumFractionDigits: dec, maximumFractionDigits: dec }) : calcFmt(r)) + (r !== v ? "  (arredondado)" : ""); res.classList.remove("err"); return r; } catch (_) { res.textContent = "conta incompleta"; res.classList.add("err"); return undefined; } };
   const usar = () => { const r = calc(); if (r == null) return; const min = inp.getAttribute("min"); if (min !== null && min !== "" && r < Number(min)) return toast(`O resultado não pode ser menor que ${calcFmt(Number(min))}.`);
     inp.value = String(r); inp.dispatchEvent(new Event("input", { bubbles: true })); inp.dispatchEvent(new Event("change", { bubbles: true })); calcClose(); inp.focus(); };
